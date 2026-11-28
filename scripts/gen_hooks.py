@@ -264,8 +264,13 @@ exit 0
 """
 
 
+def hooks_json() -> str:
+    """hooks.json: the panel mod's "modules" line first, on one line (json.dumps would split it), then the hooks."""
+    return '{\n  "modules": ["./mod/register.tsx"],\n' + json.dumps(hooks(), indent=2).removeprefix("{\n") + "\n"
+
+
 def outputs() -> dict:
-    return {os.path.join(ROOT, "hooks", "hooks.json"): json.dumps(hooks(), indent=2) + "\n",
+    return {os.path.join(ROOT, "hooks", "hooks.json"): hooks_json(),
             os.path.join(ROOT, "scripts", "hook.sh"): hook_sh(),
             os.path.join(ROOT, "scripts", "hook.ps1"): hook_ps1()}
 
