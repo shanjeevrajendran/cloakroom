@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 (2026-12-04)
+- Claude Code with the plugin: a small Cloakroom panel beside the chat shows whether Cloakroom is on, and how many private values it masked, stopped, held or didn't check in this session. A button pauses the checks on the prompts you type for 10 minutes or resumes them; files and tool results stay protected. `/cloakroom-panel` opens it again. It reads Cloakroom's activity log and pause setting on your computer (counts, never the values) and sends nothing anywhere.
 - Claude Code without the plugin: `cloakroom install claude` adds Cloakroom's checks to Claude Code's own settings (`~/.claude/settings.json`). Your other settings and hooks stay as they are, and the file is copied to `settings.json.cloakroom-backup` before the first change. Running it again changes nothing; `cloakroom uninstall claude` takes out only Cloakroom's entries. If the Cloakroom plugin is already on, it changes nothing and says so, because every call would be checked twice (`--force` adds them anyway). `cloakroom doctor` now shows whether Claude Code is protected.
 
 ## 1.5.0 (2026-11-12)
