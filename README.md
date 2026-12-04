@@ -51,6 +51,8 @@ The full guide, settings and FAQ live at **[cloakroom.sh](https://cloakroom.sh)*
 The plugin installs the `cloakroom` program on first start. Until it is ready, the agent's file reads and commands
 wait instead of passing unchecked.
 
+Without the plugin: install the program as below, then run `cloakroom install claude` and restart Claude Code.
+
 <a id="codex"></a><a id="gemini-cli"></a><a id="cursor"></a>
 
 **Codex, Gemini CLI, Cursor** (Mac, Linux):

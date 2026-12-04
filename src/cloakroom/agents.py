@@ -30,10 +30,11 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 
 AGENTS = ("claude", "codex", "gemini", "cursor")
-NAMES = {"codex": "Codex", "gemini": "Gemini CLI", "cursor": "Cursor"}
+NAMES = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "cursor": "Cursor"}
 HOOK_EVENTS = {"start": "SessionStart", "prompt": "UserPromptSubmit", "pre": "PreToolUse", "post": "PostToolUse"}
 TIMEOUTS = {"start": 30, "prompt": 60, "pre": 60, "post": 120}  # seconds, as for Claude Code
 FAILED = ("Cloakroom is not installed or not working, so this was stopped to keep data private. Run: cloakroom doctor")
@@ -399,7 +400,7 @@ def _load(path):
     return data
 
 
-def _strip(data):
+def _strip(data, mine=_ours):
     """Our handlers taken out; groups and events left empty by that go too. Other hooks stay as they are."""
     hooks = data.get("hooks", {})
     for name, groups in list(hooks.items()):
@@ -407,8 +408,8 @@ def _strip(data):
             continue
         kept = []
         for g in groups:
-            if isinstance(g, dict) and isinstance(g.get("hooks"), list) and any(_ours(h) for h in g["hooks"]):
-                g = {**g, "hooks": [h for h in g["hooks"] if not _ours(h)]}
+            if isinstance(g, dict) and isinstance(g.get("hooks"), list) and any(mine(h) for h in g["hooks"]):
+                g = {**g, "hooks": [h for h in g["hooks"] if not mine(h)]}
                 if not g["hooks"]:
                     continue
             kept.append(g)
@@ -698,11 +699,193 @@ def gemini_problems(cwd):
     return out
 
 
-def install(agent, remove=False):
+# --- install / uninstall into Claude Code's user settings.json (without the plugin) ---
+
+# (Claude Code event, matcher, cloakroom hook event, timeout in seconds): as the plugin's plugin/hooks/hooks.json
+CLAUDE_HOOKS = (("SessionStart", None, "start", 30), ("UserPromptSubmit", None, "prompt", 60),
+                ("PreToolUse", "*", "pre", 60), ("PostToolUse", "*", "post", 120), ("Stop", None, "scrub", 30),
+                ("SessionEnd", None, "scrub", 30), ("PostToolUseFailure", None, "scrub", 30))
+# a tool hook's answer when the program is missing or broken: the call is stopped, its output held back
+CLAUDE_FAILED = {"pre": {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                "permissionDecisionReason": FAILED}},
+                 "post": {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": f"[{FAILED}]"}}}
+_CLAUDE_OURS = re.compile(r"cloakroom[^\s/\\'\"]*['\"]? hook (?:start|prompt|pre|post|scrub) --agent claude(?:\s|$)")
+
+
+def claude_home():
+    # where Claude Code looks: the user profile on Windows (expanduser, whatever HOME says), else HOME; tests set both
+    home = os.path.expanduser("~") if os.name == "nt" else os.environ.get("HOME") or os.path.expanduser("~")
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+
+
+def claude_settings():
+    return os.path.join(claude_home(), "settings.json")
+
+
+def _claude_ours(handler):
+    """A hook cloakroom install claude wrote: the command claude_command builds, whatever the program's path."""
+    return isinstance(handler, dict) and handler.get("type") == "command" \
+        and bool(_CLAUDE_OURS.search(str(handler.get("command", ""))))
+
+
+def claude_command(program, event, windows=None):
+    """The hook command. A missing or broken program prints the answer that stops the tool call (pre) or holds its
+    output back (post). Prompts, session starts and scrubs never block on that (never lock you out).
+    Windows: Claude Code runs it with Git Bash, or PowerShell where there is none, so it is the plugin's bash/PowerShell
+    polyglot (scripts/gen_hooks.py): bash runs the first part and exits, PowerShell skips it as a comment. The path
+    gets forward slashes, which both read, and PowerShell is given stdin and output as UTF-8, as the plugin does."""
+    windows = os.name == "nt" if windows is None else windows
+    prog = program.replace("\\", "/") if windows else program
+    cmd = f"{shlex.quote(prog)} hook {event} --agent claude"
+    failed = json.dumps(CLAUDE_FAILED[event]) if event in CLAUDE_FAILED else None
+    if failed:
+        cmd += f" || printf '%s\\n' {shlex.quote(failed)}"
+    if not windows:
+        return cmd
+    ps = "'" + prog.replace("'", "''") + "'"
+    run = f"[Console]::In.ReadToEnd() | & {ps} hook {event} --agent claude"
+    run = (f"if (Test-Path -LiteralPath {ps}) {{ {run}; if ($LASTEXITCODE -eq 0) {{ exit 0 }} }}\n'" + failed.replace("'", "''") + "'"
+           if failed else f"{run}; exit $LASTEXITCODE")
+    return (f"set -- `# <#`\n{cmd}\nexit\n: <<'#PS_END'\n#>\n$u = New-Object System.Text.UTF8Encoding $false; "
+            "[Console]::InputEncoding = $u; [Console]::OutputEncoding = $u; $OutputEncoding = $u\n"
+            f"{run}\n#PS_END")
+
+
+def _claude_load(path):
+    """Claude Code's settings ({} when there are none). Refuses (ValueError) a file it can't read as settings."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"{path} is not valid JSON ({e}), so nothing was changed. Fix the file (Claude Code shows "
+                         "the problem when it starts), then run this again") from e
+    if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict) \
+            or not isinstance(data.get("enabledPlugins", {}), dict):
+        raise ValueError(f"{path} is not a settings file this version understands, so nothing was changed")
+    return data
+
+
+def claude_plugin(data=None):
+    """(the enabled Cloakroom plugin that runs these same hooks, else None; enabled Cloakroom plugins whose install
+    folder can't be found). A plugin is "cloakroom@<marketplace>" in enabledPlugins; its folder comes from Claude
+    Code's installed_plugins.json. One whose folder has no hooks/hooks.json (the Markdown-only plugin) runs none."""
+    data = _claude_load(claude_settings()) if data is None else data
+    try:
+        with open(os.path.join(claude_home(), "plugins", "installed_plugins.json"), encoding="utf-8") as f:
+            records = json.load(f).get("plugins", {})
+    except (OSError, ValueError, AttributeError):
+        records = {}
+    unknown = []
+    for key, on in data.get("enabledPlugins", {}).items():
+        if key.split("@")[0] != "cloakroom" or on is not True:
+            continue
+        found = records.get(key) if isinstance(records, dict) else None
+        paths = [p for e in found if isinstance(e, dict) and isinstance(p := e.get("installPath"), str)
+                 and os.path.isdir(p)] if isinstance(found, list) else []
+        if any(os.path.isfile(os.path.join(p, "hooks", "hooks.json")) for p in paths):
+            return key, []
+        if not paths:
+            unknown.append(key)
+    return None, unknown
+
+
+def _claude_write(path, data):
+    """_write, keeping the file's permissions (settings may hold keys)."""
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else None
+    _write(path, data)
+    if mode is not None:
+        os.chmod(path, mode)
+
+
+def install_claude(program):
+    """Our hooks into Claude Code's settings.json, other keys and hooks kept. Returns (path, changed). The first
+    change copies the file to settings.json.cloakroom-backup, which later runs never overwrite."""
+    path = claude_settings()
+    data = _claude_load(path)
+    new = _strip(json.loads(json.dumps(data)), _claude_ours)
+    hooks = new.setdefault("hooks", {})
+    for name, matcher, event, timeout in CLAUDE_HOOKS:
+        group = {"matcher": matcher} if matcher else {}
+        group["hooks"] = [{"type": "command", "command": claude_command(program, event), "timeout": timeout}]
+        hooks.setdefault(name, []).append(group)
+    if new == data:
+        return path, False
+    if os.path.exists(path) and not os.path.exists(path + ".cloakroom-backup"):
+        shutil.copy2(path, path + ".cloakroom-backup")
+    _claude_write(path, new)
+    return path, True
+
+
+def uninstall_claude():
+    path = claude_settings()
+    if not os.path.exists(path):
+        return path
+    data = _claude_load(path)
+    new = _strip(json.loads(json.dumps(data)), _claude_ours)
+    if data.get("hooks") and not new.get("hooks"):
+        del new["hooks"]  # it held only ours
+    if new != data:
+        _claude_write(path, new)
+    return path
+
+
+def claude_installed():
+    """True when Claude Code's settings.json holds Cloakroom's hooks for every event the plugin uses."""
+    try:
+        hooks = _claude_load(claude_settings()).get("hooks", {})
+    except (ValueError, OSError):
+        return False
+    return all(any(_claude_ours(h) for g in hooks.get(name, []) if isinstance(g, dict) for h in g.get("hooks", []))
+               for name, _, _, _ in CLAUDE_HOOKS)
+
+
+def _install_claude(remove, force):
+    """cloakroom install|uninstall claude."""
+    if remove:
+        print(f"cloakroom: Claude Code hooks removed from {uninstall_claude()}")
+        return 0
+    plugin, unknown = claude_plugin()
+    if plugin and not force:
+        print(f"cloakroom: the Cloakroom plugin ({plugin}) is enabled and already runs these hooks; adding them "
+              "here too would check every call twice, so nothing was changed. Use the plugin, or turn it off in "
+              "/plugin and run this again (or add --force)", file=sys.stderr)
+        return 1
+    for key in unknown:
+        print(f"cloakroom: warning: the {key} plugin is enabled, but its install folder can't be found, so it's not "
+              "clear whether it runs these hooks too. If it does, every call is checked twice: turn it off in /plugin, "
+              "or run cloakroom uninstall claude", file=sys.stderr)
+    program = _program()
+    if not program:
+        print("cloakroom: can't find the cloakroom program to point Claude Code at; install it first "
+              "(uv tool install 'cloakroom[model,torch]')", file=sys.stderr)
+        return 1
+    path, changed = install_claude(program)
+    if not changed:
+        print(f"cloakroom: Claude Code hooks already in {path} (program: {program}); nothing changed")
+        return 0
+    backup = f"; your settings from before are in {path}.cloakroom-backup" \
+        if os.path.exists(path + ".cloakroom-backup") else ""
+    print(f"cloakroom: Claude Code hooks written to {path} (program: {program}){backup}.\n"
+          "Claude Code runs them from its next start (type /exit, then claude).\n"
+          "To remove them: cloakroom uninstall claude")
+    return 0
+
+
+def install(agent, remove=False, force=False):
     """cloakroom install|uninstall <agent>."""
     if agent not in NAMES:
-        print(f"cloakroom: {agent} isn't supported yet (Claude Code installs as a plugin)", file=sys.stderr)
+        print(f"cloakroom: {agent} isn't supported yet", file=sys.stderr)
         return 2
+    if agent == "claude":  # Windows too: claude_command writes the bash/PowerShell polyglot there
+        try:
+            return _install_claude(remove, force)
+        except (ValueError, OSError) as e:
+            print(f"cloakroom: {e}", file=sys.stderr)
+            return 1
     if os.name == "nt":
         print(f"cloakroom: {NAMES[agent]} on Windows isn't supported yet", file=sys.stderr)
         return 1
