@@ -4,6 +4,8 @@
 
 Install: `/plugin marketplace add shanjeevrajendran/cloakroom`, then `/plugin install cloakroom@cloakroom`. The plugin installs the Python package (`cloakroom` on PyPI) itself on first start. Prompts that contain a secret are blocked (Claude Code hooks cannot rewrite a prompt); `cr!` sends one anyway, `cr: pause 10m` / `cr: resume` pause and resume checks.
 
+Without the plugin: install the Python package, then `cloakroom install claude` adds the same checks to Claude Code's `~/.claude/settings.json`; `cloakroom uninstall claude` takes them out.
+
 Where data goes: `cloakroom report --destinations` lists the hosts commands, web fetches and MCP calls sent data to, with the kinds of data carried (never values). `cloakroom allow-host example.com` builds an opt-in approved-sites list; a call to any other site is held. See the README section "See where your agent sends data".
 
 What your agents saw: `cloakroom exposure` lists the keys and passwords your agents saw, from Cloakroom's log and old agent transcripts, with a rotate checklist; `--personal` also looks for personal data you typed in old chats with Claude Code, Codex, Cursor and Gemini CLI.
