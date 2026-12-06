@@ -51,6 +51,9 @@ The full guide, settings and FAQ live at **[cloakroom.sh](https://cloakroom.sh)*
 The plugin installs the `cloakroom` program on first start. Until it is ready, the agent's file reads and commands
 wait instead of passing unchecked.
 
+Without the plugin: install the program as below, then run `cloakroom install claude` and restart Claude Code.
+`cloakroom uninstall claude` takes it out again.
+
 <a id="codex"></a><a id="gemini-cli"></a><a id="cursor"></a>
 
 **Codex, Gemini CLI, Cursor** (Mac, Linux):
@@ -117,14 +120,15 @@ text than secret-only scanners. Method and raw numbers: [bench/RESULTS.md](bench
 
 ## Recent releases
 
+- **1.6.0**: Claude Code with the plugin shows a small panel beside the chat: whether Cloakroom is on, what it masked or
+  stopped in this session, and a button to pause prompt checks. Without the plugin, `cloakroom install claude` adds the
+  checks to Claude Code's own settings (`cloakroom uninstall claude` takes them out; `cloakroom doctor` shows which).
 - **1.5.0**: the model now reads long, dense output (a log, a CSV, a hex dump) to its end; before, a name near the
   end of each stretch could pass unmasked. Large files are checked much faster, and a check that would take longer
   than the agent waits ends with the output withheld.
 - **1.4.0**: `cloakroom exposure --personal` also finds personal data you typed in old Codex, Cursor and Gemini CLI
   chats ([details](#commands-youll-use)). On a Mac there is no Keychain password prompt on first run or after a Python
   update, and an agent can't read the vault key ([details](#how-it-works)).
-- **1.3.0**: an agent can't approve its own held call or switch Cloakroom off, and a hook or MCP server it writes
-  into agent config is held until you type `cr: allow`.
 
 All releases: [cloakroom.sh/releases](https://cloakroom.sh/releases) · [CHANGELOG.md](CHANGELOG.md).
 

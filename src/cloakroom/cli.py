@@ -12,6 +12,7 @@
   cloakroom clean-history [--dry-run]            find and replace keys in old Claude Code transcripts
   cloakroom exposure [--since DATE] [--personal] [--format text|json]   which keys and passwords your agents saw, to rotate
   cloakroom install git-hook                     check your own commits and pushes in this repo for keys
+  cloakroom install claude [--force]             add Cloakroom's hooks to Claude Code's settings.json, without the plugin
   cloakroom install cursor                       mask what Cursor's command-line agent reads and runs (uninstall: remove)
   cloakroom allow                                let the command Cloakroom last held run once (Cursor has no prompt to type cr: allow in)
   cloakroom cursor-run ID                        internal: Cursor's hook runs a command through this and masks its output
@@ -104,8 +105,12 @@ def _add_parsers_main(sub):
     h.add_argument("--agent", choices=["claude", "codex", "gemini", "cursor"], default="claude",
                    help="whose hook JSON (default: Claude Code)")
     for name, what in (("install", "add Cloakroom's hooks to"), ("uninstall", "remove Cloakroom's hooks from")):
-        sub.add_parser(name, help=f"{what} another coding agent (Codex, Gemini CLI, Cursor), or this repo's git hooks "
-                                  "(git-hook)").add_argument("agent", choices=["codex", "gemini", "cursor", "git-hook"])
+        ins = sub.add_parser(name, help=f"{what} a coding agent (Claude Code without the plugin, Codex, Gemini CLI, "
+                                        "Cursor), or this repo's git hooks (git-hook)")
+        ins.add_argument("agent", choices=["claude", "codex", "gemini", "cursor", "git-hook"])
+        if name == "install":
+            ins.add_argument("--force", action="store_true", help="claude: add the hooks even though the Cloakroom "
+                                                                  "plugin is enabled (every call is checked twice)")
     cr = sub.add_parser("cursor-run", help="internal: runs a command for Cursor's hook and masks its output")
     cr.add_argument("id")
     cr.add_argument("shown", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)  # only shows what runs; the record holds it
@@ -229,7 +234,7 @@ def _cmd_install(a) -> int:
         from . import githook
         return githook.install(remove=a.cmd == "uninstall")
     from . import agents
-    return agents.install(a.agent, remove=a.cmd == "uninstall")
+    return agents.install(a.agent, remove=a.cmd == "uninstall", force=getattr(a, "force", False))
 
 
 def _cmd_git_check(a) -> int:
@@ -450,6 +455,19 @@ def _doctor_service(line, cfg):
 def _doctor_agents(line):
     import os
     from . import agents
+    if os.path.isdir(agents.claude_home()):  # Claude Code is on this machine
+        on = agents.claude_installed()
+        try:
+            plugin, _ = agents.claude_plugin()
+        except (ValueError, OSError):
+            plugin = None
+        line(on or bool(plugin) or None, "claude",
+             f"Cloakroom's hooks installed ({agents.claude_settings()})" if on else
+             f"hooks not in settings.json; the {plugin} plugin runs them" if plugin else
+             "not protected; to protect it: cloakroom install claude (or the Cloakroom plugin)")
+        if on and plugin:
+            line(None, "claude", f"the {plugin} plugin runs the same hooks, so every call is checked twice: "
+                 "cloakroom uninstall claude, or turn the plugin off in /plugin")
     if os.path.isdir(agents.codex_home()):  # Codex is on this machine
         on = agents.codex_installed()
         line(on or None, "codex", "Cloakroom's hooks installed; Codex runs them only once you trust them (/hooks in "
