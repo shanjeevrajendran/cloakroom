@@ -151,16 +151,18 @@ def start_background(command: str = "serve"):
                          stdin=subprocess.DEVNULL, env=os.environ.copy(), **detach)
 
 
-def mask(text: str, session: str, ocr: bool = False, roots: list[str] | None = None, read: str = "") -> dict:
+def mask(text: str, session: str, ocr: bool = False, roots: list[str] | None = None, read: str = "",
+         commits=()) -> dict:
     """ocr: the text came from OCR (engine.OCR_DIGITS also applies). roots: the working folder(s), and read: the file
-    being read, whose file-log entries apply (filelog.py)."""
+    being read, whose file-log entries apply (filelog.py). commits: short hashes git confirmed as commits."""
     cfg = config.load()
     if cfg["mode"] == "rules":
         files = filelog.known(roots, read) if roots else None
-        r = engine.mask(text, handoff.vault_for(session), "rules", cfg["allow"], cfg["always"], ocr, files)
+        r = engine.mask(text, handoff.vault_for(session), "rules", cfg["allow"], cfg["always"], ocr, files, commits)
         return {"text": r.text, "mode": "rules", "masked": r.masked, "skipped": r.skipped}
     return _post("/mask", {"text": text, "session": session, **({"ocr": True} if ocr else {}),
-                           **({"roots": roots, "read": read} if roots else {})})
+                           **({"roots": roots, "read": read} if roots else {}),
+                           **({"commits": sorted(commits)} if commits else {})})
 
 
 def restore(text: str, session: str) -> dict:

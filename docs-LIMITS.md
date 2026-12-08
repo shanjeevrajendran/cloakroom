@@ -43,9 +43,14 @@ Cloakroom can't check, the action is blocked rather than let through.
   `updatedToolOutput` must keep the tool result's shape (a string for a structured result is ignored). Cloakroom
   does both; the fail-closed wrapper needs `python3` to rebuild the shape.
 - Encoded output: `od`, `xxd`, `base64`, spaced-out and truncated dumps are turned back into text and checked against the
-  session's known values (10-character fragments) and the detectors; any hit withholds the whole output. Files a
+  session's known values (10-character fragments) and the detectors; any hit withholds the whole output. A plain copy of a name, address or
+  link masked earlier in the session is masked, not withheld. Files a
   Bash command names are scanned first (up to 512 KB). Arbitrary transformations (ROT13, custom ciphers, values
   computed piece by piece) are out of scope: Cloakroom stops accidental leaks, not a model determined to leak.
+- Short commit hashes stay readable only in the output of a command that runs git, and only when git finds that commit
+  in the folder the command names (`cd`, `git -C`). With the folder in a variable, or over SSH, some are still masked.
+- A browser tool may open a plain page (`https://claude.ai/settings`) on a short list of sites. The model still stops
+  many ordinary addresses with an id, a project or a search in them: it can't tell them from one that carries your data.
 - An email address needs a dotted domain (from 1.2.0): an address on a host without a dot, like `jane@intranet`, isn't
   masked, and nor is a name written next to it. This keeps the plugin ids Codex lists in its own instructions
   (`Acme Orbit (acme-orbit@curated-remote)`) from being masked as people and addresses.

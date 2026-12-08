@@ -214,6 +214,47 @@ def tool_parts(args) -> str:
                      for k, v in args.items() if k.lower() in ("url", "uri", "endpoint", "headers"))
 
 
+# An address the browser is sent to that can't carry data: one of these sites, and after it only these words, one- or
+# two-digit numbers and, on claude.ai, UUIDs (elsewhere a UUID can be somebody's API key). Any other address keeps the
+# model's say: most names and keys sent out inside an address are stopped only because the model calls it private.
+_OPENERS = {"WebFetch", "navigate", "browser_navigate", "navigate_page", "new_page"}
+_UUID_SITES = {"claude.ai", "claude.com"}
+_PAGE_SITES = _UUID_SITES | {"platform.claude.com", "github.com", "mail.google.com", "calendar.google.com",
+                             "news.ycombinator.com", "pypi.org"}
+_PAGE_WORDS = set("""
+about account admin all analytics api apps archive artifact billing blog browse chat code commits dashboard
+directory discover docs download drafts edit explore features general help home id inbox index integrations issues item
+items list login mail main manage members new news notifications org organization overview page plugins preferences
+pricing privacy products profile project projects public pulls recent releases reports search security sent
+settings share starred status submissions support tab teams terms tokens u usage versions view
+""".split())
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+def _plain_page(url: str) -> list[str] | None:
+    """The UUIDs in an address that can't carry anything else (_PAGE_WORDS), None for any other address."""
+    m = re.fullmatch(r"https://([a-z0-9.-]+)((?:[/?#][A-Za-z0-9/?#&=-]*)?)", url)
+    if not m or m.group(1) not in _PAGE_SITES:
+        return None
+    parts = [p for p in re.split(r"[/?#&=]", m.group(2)) if p]
+    ids = [p for p in parts if _UUID.fullmatch(p)] if m.group(1) in _UUID_SITES else []
+    return ids if all(p in ids or p in _PAGE_WORDS or re.fullmatch(r"[0-9]{1,2}", p) for p in parts) else None
+
+
+def without_plain_pages(tool: str, args):
+    """args for the outgoing check, with the address a browser tool opens left out when it is a plain page: only its
+    UUIDs stay, so one that is a known secret is still seen. Every other field stays as it is."""
+    name = tool.split("__")[-1]
+    if not isinstance(args, dict):
+        return args
+    if name == "browser_batch" and isinstance(args.get("actions"), list):
+        return {**args, "actions": [{**a, "input": without_plain_pages(str(a.get("name", "")), a["input"])}
+                                    if isinstance(a, dict) and isinstance(a.get("input"), dict) else a
+                                    for a in args["actions"]]}
+    ids = _plain_page(args["url"]) if name in _OPENERS and isinstance(args.get("url"), str) else None
+    return args if ids is None else {**args, "url": " ".join(ids)}
+
+
 def has_username(text: str) -> bool:
     name = own_username()
     return len(name) >= 3 and bool(re.search(rf"(?i)(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text))

@@ -19,7 +19,7 @@ from . import client, config, crypto, decode, egress, engine, events, filelog, h
 # The git commit and push check (gitcheck.py) and what one hook call notes down and how a call is held (hookcall.py)
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
-                       _git_steps, _git_would_commit, git_added)
+                       _git_steps, _git_would_commit, commit_hashes, git_added)
 from .hookcall import (HOLD_MINUTES, _ACTION, _EXTRA, _FOUND, _NOTE, _SKIPS, _allowed_once,  # noqa: F401
                        _arm_held, _command_mac, _deny, _dry, _held_file, _hold, _read_held, _skip, _summary,
                        _write_held)
@@ -302,9 +302,20 @@ def on_post(data: dict) -> dict | None:
         stop, answer, raw, converted, img, n = _convert_pictures(data, raw, roots, view, converted)
         if stop:
             return answer
-    new, changed = _mask_strings(raw, session, converted, roots, read, kinds)
-    new, hits = _encoded_check(new, data, session, roots)
-    return _post_answer(data, session, new, changed, converted, kinds, img, n, hits)
+    new, changed = _mask_strings(raw, session, converted, roots, read, kinds, _commits(data, raw, roots[0]))
+    before = len(kinds)
+    new, hits = _encoded_check(new, data, session, roots, kinds)
+    return _post_answer(data, session, new, changed or len(kinds) > before, converted, kinds, img, n, hits)
+
+
+def _commits(data: dict, raw, cwd: str) -> set[str]:
+    """The commit hashes in a shell command's output, when it ran git (gitcheck.commit_hashes)."""
+    command = (data.get("tool_input") or {}).get("command", "") if data.get("tool_name") in SHELL_TOOLS else ""
+    if not isinstance(command, str) or "git" not in command:
+        return set()
+    texts = []
+    _strings(raw, lambda s: texts.append(s) or s)
+    return commit_hashes("\n".join(texts), command, cwd, data.get("tool_name") == "PowerShell")
 
 
 def _convert_read(data: dict, raw):
@@ -359,26 +370,51 @@ def _convert_pictures(data: dict, raw, roots: list[str], view: bool, converted: 
     return False, None, raw, converted, img, n
 
 
-def _mask_strings(raw, session: str, converted: str, roots: list[str], read: str, kinds: list):
+def _mask_strings(raw, session: str, converted: str, roots: list[str], read: str, kinds: list, commits=()):
     """Mask every string in the tool result; kinds and _FOUND get what was found. Returns (new value, changed)."""
     def fn(s):
         if len(s) < 4:
             return s
-        r = client.mask(s, session, ocr=converted == "ocr", roots=roots, read=read)
+        r = client.mask(s, session, ocr=converted == "ocr", roots=roots, read=read,
+                        **({"commits": commits} if commits else {}))
         kinds.extend(k for _, k, _ in r["masked"])
         _FOUND.extend((p, k) for p, k, _ in r["masked"])
         return r["text"]
     return _strings(raw, fn)
 
 
-def _encoded_check(new, data: dict, session: str, roots: list[str]):
-    """Re-check the masked output for known values in an encoded or spaced-out form.
+def _mask_seen(t: str, values: dict, vault: Vault, kinds: list) -> str:
+    """Mask plain copies of names, addresses, links... this session masked before and the engine left alone here. The
+    model can misread an ordinary word as a name once, and every later output with that word was withheld as encoded.
+    A copy may be wrapped over two lines; the whole word around it is masked, so a write-back restores it."""
+    found = []
+    for v, kind in values.items():
+        if kind in engine.KNOWN_KINDS or len(decode.squeeze(v)) < decode.KNOWN_MIN:
+            continue
+        words = r"\s*".join(re.escape(w) for w in v.split())
+        found += [(*decode.word_edges(t, *m.span()), kind) for m in re.finditer(words, t)]
+    own = [m.span() for m in ANY_PLACEHOLDER.finditer(t)]
+    out, last = [], 0
+    for a, b, kind in sorted(found, key=lambda f: (f[0], -f[1])):
+        if a < last or any(a < d and c < b for c, d in own):
+            continue
+        ph = vault.placeholder(t[a:b], kind, derived=t[a:b] not in values)
+        kinds.append(kind)
+        _FOUND.append((ph, kind))
+        out += [t[last:a], ph]
+        last = b
+    return "".join(out) + t[last:]
+
+
+def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list):
+    """Re-check the masked output for known values in an encoded or spaced-out form; a plain copy of a name, address
+    or link seen before is masked (_mask_seen; kinds and _FOUND get it).
     Returns (new value, hits); each text field that hit is replaced by the withheld note."""
     # Encoded output (od -c, xxd, base64, rev...) can carry values the detectors can't read: decode and re-check
     # each text field, and replace only the fields that hit (structural fields must stay as they are).
     # dates are left out: a fragment like "Oct 11 12:16" repeats harmlessly across a file listing or a log
-    known = {v: ph.split("_")[1] for ph, v in Vault(config.vault_path(session)).by_placeholder.items()
-             if "_DATE_" not in ph}
+    vault = Vault(config.vault_path(session))
+    known = {v: ph.split("_")[1] for ph, v in vault.by_placeholder.items() if "_DATE_" not in ph}
     # in the output as typed, a 10-character run counts for keys and numbers (head, cut); an email's or a name's run
     # sits in plain text the engine already judged ("sam.x@quillmere.net" known, "sam.x@example.com" shown)
     secrets = [v for v, k in known.items() if k in engine.KNOWN_KINDS]
@@ -391,8 +427,11 @@ def _encoded_check(new, data: dict, session: str, roots: list[str]):
     def check(t):
         if len(t) < 6:
             return t
-        hit = (decode.known_value_hit(t, secrets, as_typed=True)
-               or decode.known_value_hit(t, known, as_typed=True, runs=False))
+        hit = decode.known_value_hit(t, secrets, as_typed=True)
+        shown = t
+        if not hit and decode.known_value_hit(t, known, as_typed=True, runs=False):
+            shown = _mask_seen(t, known, vault, kinds)
+            hit = decode.known_value_hit(shown, known, as_typed=True, runs=False)
         for view in ([] if hit else decode.views(t, reverse=reverse)):
             if decode.known_value_hit(view, known) or client.mask(view, session, roots=roots)["masked"]:
                 hit = True
@@ -400,7 +439,7 @@ def _encoded_check(new, data: dict, session: str, roots: list[str]):
         if hit:
             hits.append(1)
             return msg
-        return t
+        return shown
     new, _ = _strings(new, check)
     return new, hits
 
@@ -592,10 +631,44 @@ def _removes_program(command: str, cwd: str) -> bool:
     return False
 
 
-def _self_cli(command: str, cwd: str) -> bool:
+_SEARCHERS = {"grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "cut", "nl", "ls", "cd"}
+
+
+def _only_searches(command: str) -> bool:
+    """Every program in a POSIX shell command only reads and prints (_SEARCHERS), so the words of an approve command
+    in it are text to look for. Anything that could run or write something else answers False: a substitution, a
+    subshell, a redirect, a second line, a background &, another program, a path to one, ripgrep's helper options."""
+    import shlex
+    command = re.sub(r"\s2>(?:/dev/null|&1)(?=\s|$)", " ", command)
+    if re.search(r"[\n\r`]|\$[({'\"\[]", command):
+        return False
+    lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
+    lex.whitespace_split, lex.commenters = True, ""
+    try:
+        words = list(lex)
+    except ValueError:
+        return False
+    start = True
+    for w in words:
+        if w and not w.strip("();<>|&"):  # an operator (or a quoted one: read as an operator, the safe side)
+            if start or w not in ("|", "||", "&&", ";"):
+                return False
+            start = True
+        elif start and w not in _SEARCHERS or w.startswith(("--pre", "--hostname-bin")):
+            return False
+        else:
+            start = False
+    return not start
+
+
+def _self_cli(command: str, cwd: str, posix: bool = False) -> bool:
     """The command (or a script file it runs: sh x.sh, python x.py, ./x) approves or switches Cloakroom off, or
-    removes its installed program."""
-    if _SELF_CLI.search(command) or _removes_program(command, cwd):
+    removes its installed program. posix: a POSIX shell runs it, so a search for those words can be told apart."""
+    if _removes_program(command, cwd):
+        return True
+    if posix and _only_searches(command):
+        return False
+    if _SELF_CLI.search(command):
         return True
     for seg in _SEGMENTS.split(command):
         words = [w.strip("'\"") for w in seg.split()]
@@ -997,7 +1070,7 @@ def _on_pre(data: dict) -> dict | None:
         if tool in SHELL_TOOLS:
             return _restore_shell(data, tool, args, cwd, session, vault)
         return _restore_fields(data, tool, args, cwd, session, vault)
-    return _outbound_deny(tool, blob, session, cwd)
+    return _outbound_deny(tool, args, session, cwd)
 
 
 def _self_deny(tool: str, args: dict, cwd: str) -> dict | None:
@@ -1006,7 +1079,8 @@ def _self_deny(tool: str, args: dict, cwd: str) -> dict | None:
         return _deny(HOME_DENY)
     if tool in SHELL_TOOLS and _reads_key(str(args.get("command", ""))):
         return _deny(KEY_DENY)
-    if tool in SHELL_TOOLS and _self_cli(str(args.get("command", "")), cwd):
+    if tool in SHELL_TOOLS and _self_cli(str(args.get("command", "")), cwd,
+                                                tool == "Bash" and os.name != "nt"):
         return _deny(SELF_DENY)
     return None
 
@@ -1093,9 +1167,9 @@ def _restore_fields(data: dict, tool: str, args: dict, cwd: str, session: str, v
     return _with_notes(out, context, notice)
 
 
-def _outbound_deny(tool: str, blob: str, session: str, cwd: str) -> dict | None:
+def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None:
     """Everything else may leave the machine (web, MCP, subagent prompts): never restore; deny real values."""
-    r = client.mask(blob, session, roots=[cwd])
+    r = client.mask(json.dumps(egress.without_plain_pages(tool, args)), session, roots=[cwd])
     if r["masked"]:
         _FOUND.extend((p, k) for p, k, _ in r["masked"])
         kinds = _summary([k for _, k, _ in r["masked"]])

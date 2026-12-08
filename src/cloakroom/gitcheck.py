@@ -71,9 +71,10 @@ def _add_specs(args: list[str], folder: str) -> tuple[list[str], list[str]]:
     return specs, [] if tracked_only else specs
 
 
-def _git_steps(command: str, cwd: str, powershell: bool) -> list[tuple[str, str, list[str], tuple | None]]:
+def _git_steps(command: str, cwd: str, powershell: bool,
+               folders: list[str] | None = None) -> list[tuple[str, str, list[str], tuple | None]]:
     """(commit|push, repo folder, its arguments, what git adds before it staged: _add_specs, or None) for each
-    git commit or push in the command, following cd and git -C."""
+    git commit or push in the command, following cd and git -C. folders: gets the folder of every git command."""
     import shlex
     out, here, added = [], cwd, None
     for seg in (shell.PS_SEGMENT_SPLIT if powershell else shell.SEGMENT_SPLIT).split(command):
@@ -100,11 +101,39 @@ def _git_steps(command: str, cwd: str, powershell: bool) -> list[tuple[str, str,
                 i += 1
             i += 1
         sub = words[i] if i < len(words) else ""
+        if folders is not None:
+            folders.append(repo)
         if sub == "add":
             tracked, new = _add_specs(words[i + 1:], repo)
             added = (added[0] + tracked, added[1] + new) if added else (tracked, new)
         elif sub in ("commit", "push"):
             out.append((sub, repo, words[i + 1:], added))
+    return out
+
+
+SHORT_HASH = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,12}(?![0-9A-Za-z])")
+COMMIT_LOOKUPS = 2000  # hash-shaped words of one output that git is asked about
+
+
+def commit_hashes(text: str, command: str, cwd: str, powershell: bool = False) -> set[str]:
+    """The short hashes in a git command's output that are commits in the repository it ran in. Git is asked about
+    each one, so a code or number that only looks like a hash is not among them. Any doubt: not a commit."""
+    import subprocess
+    folders: list[str] = []
+    _git_steps(command, cwd, powershell, folders)
+    asked = sorted(set(SHORT_HASH.findall(text)))[:COMMIT_LOOKUPS] if folders else []
+    out: set[str] = set()
+    for folder in list(dict.fromkeys(folders))[:3] if asked else []:
+        try:
+            r = subprocess.run(["git", "-C", folder, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                               input="\n".join(asked).encode(), capture_output=True, timeout=1,
+                               env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})  # never the network
+        except Exception:
+            continue
+        for h, line in zip(asked, r.stdout.decode("utf-8", "replace").splitlines()):
+            name, _, kind = line.partition(" ")
+            if kind == "commit" and len(name) >= 40 and name.startswith(h):  # not a branch or tag with that name
+                out.add(h)
     return out
 
 

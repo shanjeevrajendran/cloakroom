@@ -276,3 +276,7 @@ def find_parts(text: str, values, own=lambda s: False) -> list[tuple[int, int, s
             if _LAST4_CUE.search(text, max(0, m.start() - 30), m.start()):
                 out.append((*_word_edges(text, *m.span()), v, "part"))
     return out
+
+
+# What hook.py uses from here
+word_edges = _word_edges

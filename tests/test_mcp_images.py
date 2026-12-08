@@ -164,10 +164,10 @@ def full_mode_in_process(monkeypatch):
                 for m in __import__("re").finditer(r"Henrik\s+Dahl", text)]
     monkeypatch.setattr(engine, "model_findings", model_findings)
 
-    def mask(text, session, ocr=False, roots=None, read=""):  # client.mask's signature, in process
+    def mask(text, session, ocr=False, roots=None, read="", commits=()):  # client.mask's signature, in process
         from cloakroom import filelog
         files = filelog.known(roots, read) if roots else None
-        r = engine.mask(text, Vault(config.vault_path(session)), "full", ocr=ocr, files=files)
+        r = engine.mask(text, Vault(config.vault_path(session)), "full", ocr=ocr, files=files, commits=commits)
         return {"text": r.text, "mode": "full", "masked": r.masked, "skipped": r.skipped}
     monkeypatch.setattr(client, "mask", mask)
 
