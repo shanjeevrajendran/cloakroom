@@ -525,8 +525,9 @@ def _logged(text: str, files: dict) -> list[rules.Finding]:
 class _Where:
     """What the checks below need to know about the text around a finding."""
 
-    def __init__(self, text: str, found: list[rules.Finding]):
+    def __init__(self, text: str, found: list[rules.Finding], commits=()):
         self.text = text
+        self.commits = commits  # short hashes git confirmed as commits (gitcheck.commit_hashes)
         self.ui = _ui_strings(text)
         self.ui_starts = [a for a, _ in self.ui]
         self._found, self._people = found, None
@@ -607,8 +608,45 @@ def _part_of_a_word(f: rules.Finding, w: _Where):
             return safe.reason(w.text[a:b], f.kind, f.keyed)
 
 
+# a browser tool's tab number: "tabId":1893274651, tabId 1893274651, Tab ID: 1893274651, "tabGroupId": ...
+_TAB_ID = re.compile(r"""(?i)(?<![A-Za-z0-9])tab(?:[_ ]?group)?[_ ]?id\\*["']?[ \t]*[:=]?[ \t]*\\*["']?$""")
+
+
+def _tab_number(f: rules.Finding, w: _Where):
+    """The browser tools take the number itself, so a placeholder there stops them. Browsers count tabs below 2^31."""
+    value = f.value(w.text)
+    if f.source.startswith("model:") and re.fullmatch(r"[0-9]{1,10}", value) and int(value) < 2 ** 31 \
+            and _TAB_ID.search(w.text, max(0, f.start - 24), f.start):
+        return "browser tab number"
+
+
+def _commit_hash(f: rules.Finding, w: _Where):
+    if w.commits and f.source.startswith("model:") \
+            and all(h in w.commits for h in re.split(r"\.{2,3}", f.value(w.text))):  # old..new in git push
+        return "commit hash (git knows it)"
+
+
+# a line git prints with a public repository's address: "origin<tab>... (fetch)", "To ...", "From ...", "remote:   ...".
+# A tool call is checked as one line of JSON, so this never clears an address on its way out (a name or number can sit
+# in a branch or repository name).
+_GIT_LINE = re.compile(r"(To |From |remote:[ \t]+|[\w./-]+\t)(" + safe.PUBLIC_REPO + r")(?: \((?:fetch|push)\))?\s*")
+
+
+def _public_repo(f: rules.Finding, w: _Where):
+    """A model URL finding in such a line, on the address or a part of it ("github.com:acme"), or a PERSON finding on
+    the owner or repository (not on a branch name). A URL finding may start at the usual remote names; another word
+    in front of the address is not git's for certain, so it stays masked."""
+    if f.kind in ("URL", "PERSON") and f.source.startswith("model:"):
+        a = w.text.rfind("\n", 0, f.start) + 1
+        b = w.text.find("\n", f.start)
+        m = _GIT_LINE.fullmatch(w.text, a, len(w.text) if b < 0 else b)
+        if m and f.end <= (m.end() if f.kind == "URL" else m.end("repo")) and (
+                f.start >= m.start(2) or f.kind == "URL" and m.group(1) in ("origin\t", "upstream\t")):
+            return "public git remote"
+
+
 _CONTEXT_CHECKS = (_plain_date, _own_name, _cut_short, _spec_number, _xaml_name, _ui_text, _constant_number, _gpg_id,
-                   _test_card, _part_of_a_word)
+                   _test_card, _part_of_a_word, _tab_number, _commit_hash, _public_repo)
 
 
 def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
@@ -624,10 +662,10 @@ def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
 
 
 def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False,
-           known: dict | None = None, files: dict | None = None) -> tuple[list[rules.Finding], list[tuple]]:
+           known: dict | None = None, files: dict | None = None, commits=()) -> tuple[list[rules.Finding], list[tuple]]:
     """Findings to mask, and findings skipped as safe (with the reason). ocr: the text came from OCR.
     known: {value: kind} of secrets already seen, matched plain and encoded (known_values).
-    files: {value: kind} from the file log, matched plain."""
+    files: {value: kind} from the file log, matched plain. commits: short hashes git confirmed as commits."""
     if mode not in ("full", "rules"):
         raise ValueError("mode must be 'full' or 'rules'")
     found = rules.scan(text)
@@ -636,7 +674,7 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     own = [m.span() for m in rules.OWN_PLACEHOLDER.finditer(text)]
     own_starts = [a for a, _ in own]
     keep, skipped = [], []
-    where = _Where(text, found)
+    where = _Where(text, found, commits)
     rule_verdict: dict = {}  # (start, end) -> (rule kind, skip reason or None); rules come before the model in found
     for f in _logged(text, files or {}) + found + _always(text, always) + _known(text, known or {}):
         if _covered(own, own_starts, f.start, f.end):
@@ -761,9 +799,9 @@ def _repeats_one_pass(text: str, wanted: list[tuple[str, str]]) -> list[rules.Fi
 
 
 def mask(text: str, vault: Vault | None = None, mode: str = "full", allow=(), always=(), ocr: bool = False,
-         files: dict | None = None) -> Result:
+         files: dict | None = None, commits=()) -> Result:
     vault = vault if vault is not None else Vault()
-    findings, skipped = detect(text, mode, allow, always, ocr, known_values(vault, always), files)
+    findings, skipped = detect(text, mode, allow, always, ocr, known_values(vault, always), files, commits)
     out, last, masked = [], 0, []
     with vault.batch():  # one write of the session file for all of them (it was one per new value)
         for f in findings:

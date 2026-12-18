@@ -77,6 +77,10 @@ FICTIONAL_PHONE = re.compile(r"555[\s.-]?01\d\d$|555[\s.-]?1212$")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 HEX_DIGEST = re.compile(r"^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$", re.I)
 PUBLIC_GIT = re.compile(r"(?i)^(?:git@|https://)(?:github\.com|gitlab\.com|bitbucket\.org)[:/][\w.-]+/[\w.-]+?(?:\.git)?$")
+# the same hosts' repositories as git prints them: with or without git@ or a scheme, and the pages git push links to
+PUBLIC_REPO = (r"(?P<repo>(?:(?:ssh://)?git@|https://)?(?:github\.com|gitlab\.com|bitbucket\.org)[:/][\w.-]+/[\w.-]+)"
+               r"(?:/(?:pull/new/[\w./-]+|pull/\d+|commit/[0-9a-f]{7,40}|compare/[\w./-]+))?/?")
+BROWSER_PAGE = re.compile(r"(?:chrome|edge|brave)://[a-z-]+/?|about:(?:blank|newtab)")  # no search, no path
 BOT_NAME = re.compile(r"(?i)\[bot\]|bot$")
 # epoch and "unknown" defaults that forms and databases fill in: 1970-01-01, 01/01/1970, 1900-01-01 (any order)
 DEFAULT_DATE = re.compile(r"^(?:(?:19(?:70|00))[-/.]0?1[-/.]0?1|0?1[-/.]0?1[-/.](?:19(?:70|00))|0?1 jan(?:uary)? (?:1970|1900)|"
@@ -233,6 +237,8 @@ def reason(value: str, kind: str, keyed: bool) -> str | None:
         return "UUID or hash"
     if PUBLIC_GIT.match(v):
         return "public git remote"
+    if kind == "URL" and BROWSER_PAGE.fullmatch(v):
+        return "the browser's own page"
     if kind == "PERSON" and BOT_NAME.search(v):
         return "bot account"
     # ">": a model span that starts at a tag's end, as in Codex's <cwd>/path</cwd>

@@ -1,7 +1,7 @@
 """Local service that keeps the model loaded. Listens on 127.0.0.1 only and requires the token from
 ~/.cloakroom/token on every call. Never logs request bodies or values.
 
-POST /mask     {"text", "session", "mode"?, "ocr"?, "seconds"?} -> {"text", "mode", "masked": [[placeholder, kind, source]], "skipped": [...]}
+POST /mask     {"text", "session", "mode"?, "ocr"?, "seconds"?, "commits"?} -> {"text", "mode", "masked": [[placeholder, kind, source]], "skipped": [...]}
 POST /restore  {"text", "session"}          -> {"text", "unknown": [placeholders not in the vault]}
 GET  /health                                 -> {"ok": true, "service": "cloakroom", "model": bool}
 POST /dashboard/code                         -> {"code"}: one-time sign-in code for `cloakroom dashboard`
@@ -120,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
                     files = filelog.known(req.get("roots") or [], req.get("read") or "") if req.get("roots") else None
                     with engine.time_limit(None if stop is None else stop - time.monotonic()):
                         r = engine.mask(req["text"], vault, req.get("mode") or self.server.mode, cfg["allow"],
-                                        cfg["always"], bool(req.get("ocr")), files)
+                                        cfg["always"], bool(req.get("ocr")), files, frozenset(req.get("commits") or ()))
                     return self._send(200, {"text": r.text, "mode": r.mode, "masked": r.masked, "skipped": r.skipped})
                 if self.path == "/restore":
                     text, unknown = vault.restore(req["text"])

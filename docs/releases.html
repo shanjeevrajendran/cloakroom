@@ -65,6 +65,17 @@
 
 <section class="sec container" aria-label="Changelog">
   <div class="rel-list">
+  <article class="release" id="v1-6-1" aria-labelledby="v1-6-1-t">
+    <div><h2 id="v1-6-1-t">1.6.1</h2></div>
+    <div class="release-body">
+    <ul>
+      <li>Fewer false alarms in everyday Claude Code work (full mode); what was caught before is still caught. Browser tools: a tab's number stays a number, so Claude can use the tab. Opening a plain page on a few well-known sites (a claude.ai settings page, your Gmail inbox) is no longer stopped. An address that could carry data still is.</li>
+      <li>Git: short commit hashes stay readable. Cloakroom asks git whether each one is a commit in that repository; a code that only looks like a hash is still masked. Public GitHub, GitLab and Bitbucket repository addresses stay readable in <code>git remote -v</code> and <code>git push</code> too.</li>
+      <li>An ordinary word the model once took for a name or a link no longer gets every later output with that word withheld. The word is masked and the rest comes through. Spaced-out, encoded and cut-short copies are still withheld.</li>
+      <li>Searching files for the words <code>cloakroom allow</code> with <code>grep</code> or <code>rg</code> is no longer denied (macOS and Linux). Running the command still is.</li>
+    </ul>
+    </div>
+  </article>
   <article class="release" id="v1-6-0" aria-labelledby="v1-6-0-t">
     <div><h2 id="v1-6-0-t">1.6.0</h2></div>
     <div class="release-body">
