@@ -70,7 +70,7 @@ browser. OCR reads text out of pictures.
   the placeholder or the rule, never the value. A variable (`$TOKEN`) or a placeholder passes as before.
   Claude Code asks you in its own approval prompt, with what is held and where (in the default, accept edits, plan
   and auto modes). Everywhere else the command is stopped until you type `cr: allow`, however much later that is: it
-  releases the last command held in that session, which then passes once, within 10 minutes. A changed command is held
+  releases the last command held in that session, which then passes once, within 10 minutes of that. A changed command is held
   again. Only a keyed hash of the held command
   is stored (`~/.cloakroom/held.json`).
 - **Money-movement hold:** before any tool call runs, Cloakroom checks whether it would move money: a shell command

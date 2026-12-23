@@ -18,10 +18,6 @@ EMAIL = "o.vashti@quillmere.net"
 KEY = "ghp_" + "Z3kQ9mLp2Rt7Vw4Xy8Bc1Df5Gh6Jk0LmPqAa"  # a GitHub-token shape, not a real one
 PROMPT = f"Mail {EMAIL} the deploy key {KEY}, thanks Claude"
 EVENTS = {"claude": "UserPromptSubmit", "codex": "UserPromptSubmit", "gemini": "BeforeAgent"}
-CR = {"claude": "Send it anyway: add cr! at the start. Pause prompt checks: type cr: pause 10m (tool output stays "
-                "masked). Resume: cr: resume.",
-      "codex": "To send it as it is, start the message with cr!",
-      "gemini": "To send it as it is, start the message with cr!"}
 NAME = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini CLI"}
 
 
@@ -36,7 +32,7 @@ def run(agent, event, data, monkeypatch, capsys, session="sti"):
 
 
 def copy_of(reason):
-    return reason.split("\nSend this instead:\n", 1)[1].rpartition("\n")[0]
+    return reason.split(", not the real values:\n", 1)[1]
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex", "gemini"])
@@ -44,28 +40,24 @@ def test_stop_message_gives_the_prompt_back_with_placeholders(agent, monkeypatch
     out = run(agent, "prompt", {"prompt": PROMPT}, monkeypatch, capsys)
     assert out["decision"] == ("deny" if agent == "gemini" else "block")
     assert KEY not in json.dumps(out) and EMAIL not in json.dumps(out)
-    stop, rest = out["reason"].split("\n", 1)
-    word = "prompt" if agent == "claude" else "message"
-    assert stop.startswith(f"Cloakroom stopped this {word}: it holds private data (EMAIL x1, SECRET x1), so it "
-                           "wasn't sent. In the copy below that data is replaced by placeholders")
-    assert stop.endswith(f"when {NAME[agent]} uses them.")
-    assert rest.startswith("Send this instead:\n") and out["reason"].endswith("\n" + CR[agent])
+    assert out["reason"].startswith("Cloakroom stopped this message, so it wasn't sent.\n"  # in full: test_stop_message
+                                    "Found: 1 key or password, 1 email address, in your own words.\n")
+    assert f"Or send this safe copy. {NAME[agent]} sees placeholders, not the real values:\n" in out["reason"]
     copy = copy_of(out["reason"])
     assert untag(copy) == "Mail PII_EMAIL_1 the deploy key PII_SECRET_1, thanks Claude"  # the copy is never renamed
     from cloakroom import config
     from cloakroom.vault import Vault
     vault = Vault(config.vault_path("sti"))
     assert {vault.lookup(p) for p in re.findall(r"PII_[A-Z]+_\d+_[a-z2-7]{6}", copy)} == {EMAIL, KEY}
-    assert "put that detail in a file" not in out["reason"]  # short: the copy replaces the old advice
+    assert "in a file" not in out["reason"]  # short: the copy replaces the advice
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex", "gemini"])
 def test_too_long_falls_back_to_the_advice(agent, monkeypatch, capsys):
     from cloakroom import hook
     out = run(agent, "prompt", {"prompt": PROMPT + " " + "lorem ipsum " * (hook.COPY_MAX // 12)}, monkeypatch, capsys)
-    assert "Send this instead" not in out["reason"] and KEY not in out["reason"] and EMAIL not in out["reason"]
-    assert "too long to give back here with placeholders (over 10,000 characters)" in out["reason"]
-    assert "put the detail in a file" in out["reason"].lower() or "put that detail in a file" in out["reason"]
+    assert "safe copy. " + NAME[agent] not in out["reason"] and KEY not in out["reason"] and EMAIL not in out["reason"]
+    assert f"\nToo long for a safe copy. Put the private part in a file and ask {NAME[agent]} to read it" in out["reason"]
     assert "cr!" in out["reason"]
 
 
@@ -73,7 +65,7 @@ def test_just_under_the_limit_still_gets_a_copy(monkeypatch, capsys):
     from cloakroom import hook
     filler = "x " * ((hook.COPY_MAX - 200) // 2)
     out = run("claude", "prompt", {"prompt": PROMPT + " " + filler}, monkeypatch, capsys)
-    assert "Send this instead" in out["reason"] and len(copy_of(out["reason"])) <= hook.COPY_MAX
+    assert "Or send this safe copy" in out["reason"] and len(copy_of(out["reason"])) <= hook.COPY_MAX
 
 
 def test_no_copy_when_a_value_was_not_swapped(monkeypatch, capsys):
@@ -82,7 +74,7 @@ def test_no_copy_when_a_value_was_not_swapped(monkeypatch, capsys):
     monkeypatch.setattr(client, "mask", lambda text, session, **k: {
         "text": text, "masked": [["PII_EMAIL_1_aaaaaa", "EMAIL", "email"]], "skipped": []})
     out = run("claude", "prompt", {"prompt": f"mail {EMAIL}"}, monkeypatch, capsys)
-    assert out["decision"] == "block" and EMAIL not in out["reason"] and "Send this instead" not in out["reason"]
+    assert out["decision"] == "block" and EMAIL not in out["reason"] and "Or send" not in out["reason"]
 
 
 def test_service_down_gives_the_advice_without_a_copy(monkeypatch, capsys):
@@ -92,17 +84,15 @@ def test_service_down_gives_the_advice_without_a_copy(monkeypatch, capsys):
         raise client.Unavailable("down")
     monkeypatch.setattr(client, "mask", down)
     out = run("claude", "prompt", {"prompt": PROMPT}, monkeypatch, capsys)
-    assert out["decision"] == "block" and out["reason"].endswith(hook.TIP) and KEY not in out["reason"]
+    assert out["decision"] == "block" and out["reason"].endswith(hook.FILE_TIP) and KEY not in out["reason"]
 
 
 def test_gemini_keeps_the_copy_when_there_is_a_system_message(monkeypatch, capsys):
     """Gemini shows a stop's systemMessage instead of its reason: the note goes under the copy instead."""
-    from cloakroom import agents
+    from cloakroom import agents, hook
     out = agents.gemini_answer("prompt", {"decision": "block", "systemMessage": "cloakroom: a note",
-                                          "reason": "Cloakroom stopped this prompt: it holds private data (EMAIL x1), "
-                                                    "so it wasn't sent. x\nSend this instead:\nhi PII_EMAIL_1_aaaaaa\n"
-                                                    "Send it anyway: add cr! at the start."})
-    assert "systemMessage" not in out and out["reason"].endswith("cr!\n\ncloakroom: a note")
+                                          "reason": f"{hook.STOPPED}\nFound: x.\n\n{hook.COPY_HEAD}hi PII_EMAIL_1_aaaaaa"})
+    assert "systemMessage" not in out and out["reason"].endswith("\n\ncloakroom: a note")
     assert copy_of(out["reason"].rsplit("\n\n", 1)[0]) == "hi PII_EMAIL_1_aaaaaa"
 
 

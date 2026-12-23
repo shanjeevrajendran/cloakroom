@@ -230,16 +230,16 @@ def test_a_key_in_a_note_is_still_caught_and_the_message_says_where(misread):
     both = NOTE % f"The key is {KEY}." + f"the number is {ACCOUNT}"
     said = [prompt(t) for t in (note + "what happened?", own, both, f"use {KEY}")]
     assert all(o["decision"] == "block" and KEY not in str(o) for o in said)
-    first = [o["reason"].split("\n")[0] for o in said]
-    assert "in a note the app attached, not in your own words" in first[0]
-    assert "in your own words, not in the note the app attached" in first[1]
-    assert "in your own words and in a note the app attached" in first[2]
-    assert "note" not in first[3]
+    found = [o["reason"].split("\n")[1] for o in said]
+    assert found[0].endswith(", in a note the Claude app attached, not in your own words.")
+    assert found[1].endswith(", in your own words.") and found[3].endswith(", in your own words.")
+    assert found[2].endswith(", in your own words and in a note the Claude app attached.")
 
 
 def test_a_long_note_is_checked_quickly(misread):
     began = time.time()
     prompt(PLAIN + "<system-reminder>" * 20000)
     prompt("x " * 50000 + "</system-reminder>" * 5000)
+    prompt("<system-reminder>\n</system-reminder>\n" * 5000 + ACCOUNT)
     prompt("x" + "\n" * 100000 + " " * 100000)
     assert time.time() - began < 5

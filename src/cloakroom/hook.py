@@ -20,7 +20,7 @@ from . import client, config, crypto, decode, egress, engine, events, filelog, h
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
                        _git_steps, _git_would_commit, commit_hashes, git_added)
-from .hookcall import (ASK_MODES, HOLD_MINUTES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE,  # noqa: F401
+from .hookcall import (ALLOW_HOW, ASK_MODES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE,  # noqa: F401
                        _SKIPS, _allowed_once, _arm_held, _ask, _command_mac, _deny, _dry, _held_file,
                        _hold, _read_held, _skip, _summary, _write_held)
 from .hookentry import STRUCTURAL, _withhold, closed
@@ -36,17 +36,28 @@ GUIDE = ("Cloakroom note: values like PII_EMAIL_1_k7q2ab are placeholders for re
          "placeholders, or rewrite the file with Write. Copy placeholders exactly, tag included: Cloakroom restores "
          "only the ones it issued in this session. Don't try to recover the real values.")
 PRIME_MAX_BYTES = 512 * 1024
-SEND_ANYWAY = ("Send it anyway: add cr! at the start. Pause prompt checks: type cr: pause 10m (tool output stays "
-               "masked). Resume: cr: resume.")
-TIP = ("Cloakroom can't rewrite a prompt, only block it. Put the detail in a file and ask Claude to read it: "
-       "it will be masked on the way in and restored for local edits. " + SEND_ANYWAY)
-STOPPED = "Cloakroom stopped this prompt: it holds private data ({kinds}), so it wasn't sent."  # agents.py reads this
-COPY_NOTE = ("In the copy below that data is replaced by placeholders, which Cloakroom turns back into the real values "
-             "on this computer when Claude uses them.")
+STOPPED = "Cloakroom stopped this message, so it wasn't sent."  # agents.py reads this and COPY_HEAD
+COMMANDS = """\
+What you can type:
+  cr! <your message>   send this one message unchecked
+  cr: pause 10m        stop checking your messages for 10 minutes (up to 240m)
+  cr: resume           start checking them again
+Files and tool output are still checked while paused.
+(cr: allow is for a command Cloakroom held, not for a message.)
+"""
+COPY_HEAD = "Or send this safe copy. Claude sees placeholders, not the real values:\n"
+FILE_TIP = "Put the private part in a file and ask Claude to read it: Cloakroom masks it on the way in."
+# What each kind is called in that message: one, several
+KIND_WORDS = {"SECRET": ("key or password", "keys or passwords"), "PASSWORD": ("key or password", "keys or passwords"),
+              "ACCOUNT": ("account number", "account numbers"), "CARD": ("card number", "card numbers"),
+              "SSN": ("Social Security number", "Social Security numbers"), "IBAN": ("IBAN", "IBANs"),
+              "BANK": ("bank account or routing number", "bank account or routing numbers"),
+              "EMAIL": ("email address", "email addresses"), "PHONE": ("phone number", "phone numbers"),
+              "ADDRESS": ("postal address", "postal addresses"), "URL": ("web address", "web addresses"),
+              "DATE": ("date", "dates"), "PERSON": ("name", "names")}
 # Claude Code caps its own hook text (systemMessage, additionalContext) at 10,000 characters and Codex at about 2,500
 # tokens; none of the three agents caps a stop reason, but a longer copy is no longer something to read and resend.
 COPY_MAX = 10_000
-TOO_LONG = f"It is too long to give back here with placeholders (over {COPY_MAX:,} characters)."
 _ALLOW_CMD = re.compile(r"(?i)^\s*cr:\s*allow(?:\s+once)?\s*$")
 _GIVE_CMD = re.compile(r"(?i)\bcr:\s*give\b")
 GIVE_TIP = "Cloakroom: never type a value here. In a terminal run: cloakroom give NAME (hidden prompt), then paste the placeholder it prints."
@@ -94,6 +105,21 @@ def _skip_message(session: str) -> str:
 
 
 PROMPT_OK = {"PERSON"}  # names you type yourself go through; Cloakroom can only block a prompt, not mask it
+_BESIDE = r"""[^\s/.,:;"'`()\[\]{}<>]*"""  # what stands directly beside a word, up to a space, a quote or a path's end
+
+
+def _goes_through(text: str, masked, vault: Vault | None) -> bool:
+    """Nothing found in a prompt (text: its masked copy) is a reason to stop it: names only, or one plain lowercase word
+    taken for a key or password ("preferences"). That word is still masked in files and tool output. Not one with a digit,
+    a capital or a symbol beside it (the start of a password), nor one you told Cloakroom to mask or handed over
+    (cloakroom give)."""
+    def plain(ph, source):
+        word = vault.by_placeholder.get(ph, "")
+        beside = [re.sub("[-_]", "", a + b.rstrip("!?"))
+                  for a, b in re.findall(f"({_BESIDE}){re.escape(ph)}({_BESIDE})", text)]
+        return (engine.plain_word(word) and all(not s or s.isalpha() and s.islower() for s in beside)
+                and source != "your-rule" and ph not in vault.given and not engine._always(word, config.load()["always"]))
+    return all(k in PROMPT_OK or k in ("SECRET", "PASSWORD") and plain(p, source) for p, k, source in masked)
 
 
 def _pause_file():
@@ -128,27 +154,44 @@ def _own_words(prompt: str) -> str:
         return prompt
     if prompt[:first.start()].strip():
         return prompt[:first.start()]
-    end = max((m.end() for m in _BLOCK_CLOSE.finditer(prompt)), default=len(prompt))
+    end = _blocks_end(prompt)
+    return "" if _in_a_block(prompt, end) else prompt[end:]
+
+
+def _blocks_end(prompt: str) -> int:
+    return max((m.end() for m in _BLOCK_CLOSE.finditer(prompt)), default=len(prompt))
+
+
+def _in_a_block(prompt: str, start: int) -> bool:
+    """A tag closes after start that never opened there: start may be inside a block."""
     opened = set()
-    for m in _ANY_TAG.finditer(prompt, end):
+    for m in _ANY_TAG.finditer(prompt, start):
         if m.group(1) and m.group(2) not in opened:
-            return ""
+            return True
         opened.add(m.group(2))
-    return prompt[end:]
+    return False
 
 
-def _whose(r: dict) -> str:
-    """Which part of a stopped prompt holds the data, read from its masked copy: your words or a note of the app."""
-    copy = r.get("text", "")
-    own = _own_words(copy)
-    if own == copy:
-        return ""
-    note = copy.replace(own, "", 1) if own.strip() else copy
-    held = [p for p, k, _ in r["masked"] if k not in PROMPT_OK]
-    mine, app = any(p in own for p in held), any(p in note for p in held)
-    return (" It is in your own words and in a note the app attached." if mine and app else
-            " It is in your own words, not in the note the app attached." if mine else
-            " It is in a note the app attached, not in your own words." if app else "")
+_YOUR_BLOCKS = re.compile(r"\s*<(?:pasted_content|command-(?:name|message|args)|bash-input)\b")  # you put those there
+
+
+def _where_found(r: dict) -> str:
+    """Which part of a stopped prompt holds what was found, read from its masked copy: your words, a note of the app or
+    both. "" when a part can't be told for certain (a note can fake its own end)."""
+    copy, notes, pos = r["text"], [], 0
+    while opened := _BLOCK_OPEN.search(copy, pos):
+        end = copy.find(f"</{re.search(r'[a-z][a-z-]*', opened.group()).group()}>", opened.end())
+        pos = copy.index(">", end) + 1 if end >= 0 else len(copy)
+        notes.append((opened.start(), pos, "yours" if _YOUR_BLOCKS.match(opened.group()) else "note"))
+    first, end = notes[0][0] if notes else len(copy), _blocks_end(copy)
+    after = "" if notes and _in_a_block(copy, end) else "yours"
+    parts = set()
+    for ph in {p for p, _, _ in r["masked"]}:
+        at = [m.start() for m in re.finditer(re.escape(ph), copy)] if ph else []
+        parts |= {next((whose for a, b, whose in notes if a <= i < b), "yours" if i < first else after if i >= end else "")
+                  for i in at} or {""}
+    return {("yours",): ", in your own words", ("note",): ", in a note the Claude app attached, not in your own words",
+            ("note", "yours"): ", in your own words and in a note the Claude app attached"}.get(tuple(sorted(parts)), "")
 
 
 def _control(prompt: str) -> dict | None:
@@ -214,8 +257,8 @@ def _egress_hold(command: str, session: str, vault: Vault, powershell: bool, mon
     what = ", ".join(dict.fromkeys(found))
     also = f" and it would move money ({money_why})" if money_why else ""
     return _hold(command, f"Cloakroom held this command: it would send {what} off this machine (via {via}){also}. A "
-                          f"secret that has left can't be called back. To send it anyway, type cr: allow, then ask "
-                          f"Claude to run the same command again: it passes once, within {HOLD_MINUTES} min. Claude: "
+                          f"secret that has left can't be called back. To send it anyway, "
+                          f"{ALLOW_HOW.format(agent='Claude', what='command')} Claude: "
                           f"don't change or re-encode the value to get past this; use an environment variable the "
                           f"user sets, or ask the user.", f"egress via {via}: would hold")
 
@@ -224,8 +267,8 @@ def _money_hold(key: str, why: str) -> dict | None:
     """Hold a call that would move money (money.py) until you type cr: allow; key is the command, or the tool name and
     its input, so only the same call passes once."""
     _NOTE[0], _EXTRA["money"] = f"money: {why}", why
-    return _hold(key, f"Cloakroom held this call: it would move money ({why}). To run it, type cr: allow, then ask "
-                      f"Claude to run the same call again: it passes once, within {HOLD_MINUTES} min. Claude: don't "
+    return _hold(key, f"Cloakroom held this call: it would move money ({why}). To run it, "
+                      f"{ALLOW_HOW.format(agent='Claude', what='call')} Claude: don't "
                       f"change the call to get past this; ask the user.", f"money ({why}): would hold")
 
 
@@ -238,8 +281,8 @@ def _long_hold(command: str) -> dict | None:
         return None
     _NOTE[0], _EXTRA["hold"] = f"long-running: {what}", "long-running"
     return _hold(command, f"Cloakroom held this command: {what} keeps running, and what it prints after Codex stops "
-                          f"waiting won't be masked. To run it anyway, type cr: allow, then ask Codex to run the same "
-                          f"command again: it passes once, within {HOLD_MINUTES} min. Codex: don't change the command "
+                          f"waiting won't be masked. To run it anyway, "
+                          f"{ALLOW_HOW.format(agent='Codex', what='command')} Codex: don't change the command "
                           "to get past this; ask the user.", f"long-running ({what}): would hold")
 
 
@@ -289,13 +332,13 @@ def _on_prompt(data: dict) -> dict | None:
     r = client.mask(prompt, data.get("session_id", "default"))
     # A prompt holding only names passes; with an email, phone, card, key... beside them it is blocked as a whole
     # (that is what a pasted customer list looks like), names included.
-    if not r["masked"] or all(k in PROMPT_OK for _, k, _ in r["masked"]):
+    if _goes_through(r["text"], r["masked"], handoff.vault_for(data.get("session_id", "default")) if r["masked"] else None):
         return None
     _FOUND.extend((p, k) for p, k, _ in r["masked"])
     kinds = _summary([k for _, k, _ in r["masked"]])
     if _dry("prompt", f"would block: {kinds}"):
         return None
-    out = {"decision": "block", "reason": _stop_reason(kinds, r)}
+    out = {"decision": "block", "reason": _stop_reason(r)}
     # the transcript may already hold the text, or get it just after this hook: scrub now and at the next stop and end
     stopped = [p for p, k, _ in r["masked"] if k not in PROMPT_OK]
     try:
@@ -336,16 +379,22 @@ def on_scrub(data: dict) -> dict | None:
     return {"systemMessage": line} if line else None
 
 
-def _stop_reason(kinds: str, r: dict | None = None) -> str:
-    """Your prompt back with placeholders the session's vault holds, so the agent's later use of them is restored
-    locally like any masked value. Without a copy (too long, or none made): the advice to use a file instead."""
-    head = STOPPED.format(kinds=kinds) + _whose(r or {"masked": []})
-    copy = (r or {}).get("text", "")
-    if not copy or not all(p in copy for p, _, _ in r["masked"]):  # every value must have become a placeholder
-        return f"{head} {TIP}"
-    if len(copy) > COPY_MAX:
-        return f"{head} {TOO_LONG} {TIP}"
-    return f"{head} {COPY_NOTE}\nSend this instead:\n{copy}\n{SEND_ANYWAY}"
+def _stop_reason(r: dict, no_copy: str = "") -> str:
+    """What you read when a prompt is stopped: what was found and where, what you can type, then your prompt back with
+    placeholders the session's vault holds, so the agent's later use of them is restored locally like any masked value.
+    Without a copy (no_copy, too long, or a value that got no placeholder): why, and the advice to use a file."""
+    counts: dict = {}
+    for _, k in sorted({(p, k) for p, k, _ in r["masked"]}, key=lambda f: list(KIND_WORDS).index(f[1]) if f[1] in KIND_WORDS else 99):
+        words = KIND_WORDS.get(k, (f"{k.lower()} value", f"{k.lower()} values"))
+        counts[words] = counts.get(words, 0) + 1
+    found = ", ".join(f"{n} {words[n > 1]}" for words, n in counts.items())
+    copy = r.get("text", "")
+    if not all(p and p in copy for p, _, _ in r["masked"]):  # every value must have become a placeholder
+        no_copy = no_copy or "No safe copy: one value couldn't be replaced."
+    elif len(copy) > COPY_MAX:
+        no_copy = no_copy or "Too long for a safe copy."
+    return (f"{STOPPED}\nFound: {found}{_where_found(r)}.\n\n{COMMANDS}\n"
+            + (f"{no_copy} {FILE_TIP}" if no_copy else COPY_HEAD + copy))
 
 
 def on_post(data: dict) -> dict | None:
@@ -493,8 +542,9 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
         if len(t) < 6:
             return t
         # a word masked once as a name that this text uses as a common noun ("the planner"), or that is a job title,
-        # is an ordinary word here: not masked again, not a reason to withhold. Nor is an id of the Claude app.
-        seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t)
+        # is an ordinary word here: not masked again, not a reason to withhold. Nor is an id of the Claude app or the
+        # words "my account number".
+        seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t) and not engine.ACCOUNT_WORDS.fullmatch(v)
                 and (k != "PERSON" or not (safe.reason(v, k, False) or engine.common_noun(v, t)))}
         hit = decode.known_value_hit(t, [v for v in secrets if v in seen], as_typed=True)
         shown = t
@@ -1060,8 +1110,8 @@ def _site_hold(hosts: list[str], key: str, tool: str, args: dict, session: str, 
     if not why:
         return None
     _NOTE[0], _EXTRA["hold"] = "egress: " + " + ".join(holds), "+".join(holds)
-    return _hold(key, f"Cloakroom held this call: {'; '.join(why)}. To run it anyway, type cr: allow, then ask Claude "
-                      f"to run the same call again: it passes once, within {HOLD_MINUTES} min.{hint} Claude: don't "
+    return _hold(key, f"Cloakroom held this call: {'; '.join(why)}. To run it anyway, "
+                      f"{ALLOW_HOW.format(agent='Claude', what='call')}{hint} Claude: don't "
                       "change the call to get past this; ask the user.", f"egress ({'+'.join(holds)}): would hold")
 
 
@@ -1334,14 +1384,15 @@ def _prompt_rules_only(data: dict, why: str) -> dict:
     is still blocked, and otherwise let the prompt through with a warning instead of locking the user out."""
     try:
         cfg = config.load()
-        r = engine.mask(data.get("prompt", ""), mode="rules", allow=cfg["allow"], always=cfg["always"])
+        vault = Vault()
+        r = engine.mask(data.get("prompt", ""), vault, mode="rules", allow=cfg["allow"], always=cfg["always"])
     except Exception:
         return fail_closed("prompt", why, data)
-    if r.masked:
+    if not _goes_through(r.text, r.masked, vault):
         _FOUND.extend((p, k) for p, k, _ in r.masked)
-        kinds = _summary([k for _, k, _ in r.masked])
         # no copy here: this runs without the service, whose copy of the session's vault would miss these values
-        return {"decision": "block", "reason": _stop_reason(kinds)}
+        return {"decision": "block", "reason": _stop_reason({"text": r.text, "masked": r.masked}, "No safe copy: "
+                                                            "Cloakroom's full check isn't answering, only its rules ran.")}
     _skip("model", "model check", say=False)  # the warning below already says so, on every such prompt
     return fail_closed("prompt", f"{why}; checked with rules only", data)
 

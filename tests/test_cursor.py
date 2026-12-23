@@ -109,8 +109,8 @@ def test_session_start_gives_the_guide(cur):
 def test_prompt_with_a_key_is_stopped_with_continue_false(cur):
     out = cur("prompt", "beforeSubmitPrompt", {"prompt": f"deploy with {KEY}"})
     assert out["continue"] is False and KEY not in json.dumps(out)
-    assert out["user_message"].startswith("Cloakroom stopped this message: it holds private data (SECRET x1)")
-    assert "Send this instead:\ndeploy with PII_SECRET_1_" in out["user_message"]
+    assert out["user_message"].startswith("Cloakroom stopped this message, so it wasn't sent.\nFound: 1 key or password, in your own words.")
+    assert "not the real values:\ndeploy with PII_SECRET_1_" in out["user_message"]
 
 
 def test_clean_prompt_passes(cur):

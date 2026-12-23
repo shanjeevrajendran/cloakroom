@@ -6,15 +6,20 @@ action, or "tool call". "Held back" or "withheld" means the AI doesn't get that 
 Cloakroom can't check, the action is blocked rather than let through.
 
 - Prompts can only be blocked, not masked (Claude Code's prompt hook, UserPromptSubmit, can't rewrite a prompt). A blocked prompt never reaches the
-  model, but Claude Code keeps it in its local session records on disk. The stop message gives the prompt back with
-  placeholders to send instead (Claude Code, Codex and Gemini CLI); the session keeps their real values, so they are
-  restored like any other placeholder. No copy is given when the prompt is over 10,000 characters (none of the three
-  agents limits a stop message, but Claude Code and Codex cap their other hook text near that size), or when the
-  local service isn't answering and the rules check the prompt on their own: the message then gives the old advice
-  (put the detail in a file, or `cr!`). To limit blocks:
+  model, but Claude Code keeps it in its local session records on disk. The stop message says what was
+  found and where (your own words or a note the app attached), lists the commands you can type, and gives the prompt
+  back with placeholders to send instead; the session keeps their real values, so they are restored like any other
+  placeholder. No copy is given when the prompt is over 10,000 characters (no agent
+  limits a stop message, but Claude Code and Codex cap their other hook text near that size), or when the
+  local service isn't answering and the rules check the prompt on their own: the message then says why and
+  gives the advice to put the private part in a file. To limit blocks:
   - a prompt holding only names goes through (you typed them; a name next to an email, phone, key or ID still
     blocks the prompt, as a pasted customer list would). A pasted list of names alone, with nothing else, does go
     through;
+  - one plain lowercase word (up to 15 letters) taken for a key or password goes through, because it is nearly always
+    an ordinary word ("preferences"). So **a real password that is one plain lowercase word gets through in a prompt.**
+    It is still masked in files and tool output. A digit, a capital, a space or a symbol in it still stops the prompt, and
+    so does a word on your always-mask list or one you handed over with `cloakroom give`;
   - plain dates go through; only birth / death / age dates and dates in someone's record are caught;
   - your own login name in a home-folder path is never masked (`"mask_own_username": true` to change that);
   - `cr!` at the start of a prompt sends it unchecked, `cr: pause 10m` pauses prompt checks, `cr: resume` ends the

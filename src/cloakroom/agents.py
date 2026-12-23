@@ -90,8 +90,6 @@ CURSOR_EVENTS = {"preToolUse": "PreToolUse", "beforeShellExecution": "PreToolUse
                  "beforeReadFile": "PreToolUse", "postToolUse": "PostToolUse",
                  "postToolUseFailure": "PostToolUseFailure", "sessionStart": "SessionStart",
                  "sessionEnd": "SessionEnd", "beforeSubmitPrompt": "UserPromptSubmit"}
-_PROMPT = re.compile(r"^Cloakroom stopped this prompt: it holds private data \((.+?)\), so it wasn't sent\.")
-_COPY = "\nSend this instead:\n"
 
 
 def _words(text, name):
@@ -108,18 +106,11 @@ def _codex_words(text):
 
 def _prompt_reason(reason, name):
     """hook.py's prompt stop as this agent's: the copy with placeholders kept exactly as it is (never renamed)."""
-    m = _PROMPT.match(reason or "")
-    if not m:
+    from .hook import COPY_HEAD, STOPPED  # the hook ran, so it can be imported
+    if not (reason or "").startswith(STOPPED):
         return _words(reason, name)
-    from .hook import COPY_NOTE, TOO_LONG  # the hook ran, so it can be imported
-    head = f"Cloakroom stopped this message: it holds private data ({m.group(1)}), so it wasn't sent."
-    cr = "To send it as it is, start the message with cr!"
-    if _COPY in reason:  # the copy sits between that line and hook.py's last line (one line, no newline)
-        copy = reason.split(_COPY, 1)[1].rpartition("\n")[0]
-        return f"{head} {_words(COPY_NOTE, name)}{_COPY}{copy}\n{cr}"
-    long = f" {TOO_LONG}" if TOO_LONG in reason else ""
-    return (f"{head}{long} To go on, put that detail in a file and ask {name} to read it (Cloakroom masks it on the "
-            f"way in), or take it out and send again. {cr}")
+    head, mark, copy = reason.partition(COPY_HEAD)
+    return _words(head + mark, name) + copy
 
 
 def _as_text(value):

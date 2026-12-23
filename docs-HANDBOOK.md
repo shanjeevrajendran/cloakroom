@@ -80,9 +80,10 @@ Nothing changes in how you work. What you'll notice:
 - **Short notices.** A line like `cloakroom: masked 2 PERSON, 1 EMAIL in Read output` tells you something was
   swapped. The first tool call of a session can wait a few seconds while the model loads.
 - **Blocked prompts.** If a prompt holds a key, an email, a phone, a card or an ID number, it is blocked (prompts
-  can't be rewritten) with a message saying what it found. Names alone and plain dates go through. To get past a
-  block: put the data in a file and point Claude at it (best: it gets masked), or start the prompt with `cr!` to
-  send it as it is, or type `cr: pause 10m` to pause prompt checks (`cr: resume` ends it). Files and command
+  can't be rewritten). The message says what was found and where, lists what you can type, and ends with a safe copy
+  to send instead. Names alone, plain dates and one plain lowercase word go through. To get past a
+  block: send the safe copy, or put the data in a file and point Claude at it (both keep it masked), or start the prompt
+  with `cr!` to send it as it is, or type `cr: pause 10m` to pause prompt checks (`cr: resume` ends it). Files and command
   output stay masked throughout, and Claude can't use these commands or change Cloakroom's settings.
 - **Edit.** Claude Code checks an edit's "find" text before Cloakroom sees it, so an edit whose find text holds a
   placeholder fails once. Claude is told to anchor on nearby text or rewrite the file, and usually recovers by

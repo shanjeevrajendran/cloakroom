@@ -48,6 +48,8 @@ def _dry(event: str, note: str) -> bool:
 
 
 HOLD_MINUTES = 10  # how long a call you allowed with cr: allow may take to run
+ALLOW_HOW = ("type cr: allow (no time limit), then ask {agent} to run the same {what} again: it passes once, within "
+             f"{HOLD_MINUTES} min of that.")
 # Claude Code's permission modes in which a hook's "ask" shows you a prompt. bypassPermissions can skip it.
 ASK_MODES = ("default", "acceptEdits", "plan", "auto")
 
@@ -100,8 +102,8 @@ def _arm_held() -> str:
                 "again first.")
     state.update(armed=True, until=time.time() + 60 * HOLD_MINUTES)
     _write_held(state)
-    return ("Cloakroom: the held command may run once. Ask Claude to run it again, unchanged; a changed command is "
-            "held again.")
+    return (f"Cloakroom: the held command may run once, within the next {HOLD_MINUTES} min. Ask Claude to run it again, "
+            "unchanged; a changed command is held again.")
 
 
 def _allowed_once(command: str) -> bool:

@@ -341,7 +341,7 @@ def test_prompt_with_only_names_passes(monkeypatch, capsys):
     monkeypatch.setattr(client, "mask", lambda text, session: {"text": text, "masked": fake.get(text, []), "skipped": []})
     assert run_hook("prompt", {"session_id": "t", "prompt": "Ask Sarah Klein about the invoice"}, monkeypatch, capsys) is None
     out = run_hook("prompt", {"session_id": "t", "prompt": "Sarah Klein, sarah.klein@quillfeather.net"}, monkeypatch, capsys)
-    assert out["decision"] == "block" and "EMAIL" in out["reason"]
+    assert out["decision"] == "block" and "1 email address, 1 name" in out["reason"]
 
 
 def test_pause_and_send_anyway(monkeypatch, capsys):

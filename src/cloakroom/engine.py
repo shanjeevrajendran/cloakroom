@@ -16,6 +16,7 @@ from collections import OrderedDict
 os.environ.setdefault("HF_HUB_VERBOSITY", "error")
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # the "Loading weights" bar on every mask / check
 from dataclasses import dataclass, field
+from itertools import accumulate
 
 from . import decode, rules, safe, winlibs
 from .vault import Vault
@@ -497,6 +498,12 @@ _APP_ID_VALUE = re.compile(rf"[^\w]*(?:(?:local)?{_SESSION_ID}|{_CALL_ID})")
 _APP_ID_PART = re.compile(rf"[\W_]*(?:{_TASK_ID}|(?:local_)?[0-9a-f]{{4,12}}(?:-[0-9a-f]{{4,12}})*)-?")
 
 
+# "my account number is", "our customer id": every word is from this list, so no value can be in it
+ACCOUNT_WORDS = re.compile(r"(?i)(?:(?:my|our|your|his|her|their|the|this|that)\s+)?"
+                           r"(?:(?:bank|checking|savings|customer|client|member|account)\s+){0,3}"
+                           r"(?:account|number|no\.?|id)(?:\s+(?:is|was))?:?")
+
+
 def _trimmed(text: str, a: int, b: int) -> int:
     """Where a finding starts without the ">" or "_" the model took along."""
     while a < b and not text[a].isalnum():
@@ -545,12 +552,18 @@ def known_values(vault: Vault | None, always=()) -> dict[str, str]:
         for ph, v in vault.by_placeholder.items():
             kind = ph.split("_")[1]
             if kind in SEED_KINDS and len(v) >= decode.KNOWN_MIN and ph not in vault.derived \
-                    and not _APP_ID_VALUE.fullmatch(v):
+                    and not _APP_ID_VALUE.fullmatch(v) and not ACCOUNT_WORDS.fullmatch(v):
                 out[v] = kind
     for entry, kind in always:
         if not entry.startswith("re:") and len(entry) >= decode.KNOWN_MIN:
             out.setdefault(entry, kind)
     return out
+
+
+def plain_word(value: str) -> bool:
+    """One lowercase word, which a detector can take for a password. A run of 16 letters is what an app password looks
+    like, so no word that long."""
+    return value.isalpha() and value.islower() and len(value) <= 15
 
 
 def _known(text: str, known: dict) -> list[rules.Finding]:
@@ -751,6 +764,12 @@ def _app_id(f: rules.Finding, w: _Where):
         return "an id of the Claude app (a session, a tool call or a background task)"
 
 
+def _account_words(f: rules.Finding, w: _Where):
+    """The words for an account number, before the number or without one."""
+    if f.kind == "ACCOUNT" and ACCOUNT_WORDS.fullmatch(f.value(w.text)):
+        return "the words for an account number"
+
+
 def _code_call(f: rules.Finding, w: _Where):
     """What follows a secret-like name in code, NAME = module.call( with a quote or the line's end next: the finding
     is the call itself. A key inside its quotes is a finding of its own."""
@@ -761,7 +780,7 @@ def _code_call(f: rules.Finding, w: _Where):
 
 _CONTEXT_CHECKS = (_plain_date, _own_name, _cut_short, _spec_number, _xaml_name, _ui_text, _constant_number, _gpg_id,
                    _test_card, _part_of_a_word, _browser_tool, _common_noun, _tab_number, _commit_hash, _public_repo,
-                   _code_call, _app_id)
+                   _code_call, _app_id, _account_words)
 
 
 def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
@@ -815,8 +834,22 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     if ocr:
         keep += [rules.Finding(m.start(), m.end(), "ACCOUNT", "ocr-digits") for m in OCR_DIGITS.finditer(text)
                  if not _covered(own, own_starts, m.start(), m.end())]
-    keep = _unmerge_runs(text, keep)
+    keep = _unmerge_runs(text, _drop_inner_words(text, keep))
     return _merge(keep + _repeats(text, keep)), skipped
+
+
+def _drop_inner_words(text: str, keep: list[rules.Finding]) -> list[rules.Finding]:
+    """An ordinary word seen before must not win over the longer finding it is a part of ("preferences!2024"): the rest
+    of that password would stay readable."""
+    if not any(f.source == "known" for f in keep):
+        return keep
+    others = sorted((f.start, f.end) for f in keep if f.source != "known")
+    ends = list(accumulate((b for _, b in others), max))  # the furthest end of any finding up to this one
+
+    def inner(f):
+        before, here = bisect_left(others, (f.start,)), bisect_left(others, (f.start + 1,))
+        return before and ends[before - 1] >= f.end or here and ends[here - 1] > f.end
+    return [f for f in keep if not (f.source == "known" and plain_word(f.value(text)) and inner(f))]
 
 
 def _unmerge_runs(text: str, keep: list[rules.Finding]) -> list[rules.Finding]:

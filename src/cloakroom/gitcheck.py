@@ -13,7 +13,7 @@ import sys
 import time
 
 from . import config, engine, shell
-from .hookcall import FOUND, HOLD_MINUTES, hold, skip, summary
+from .hookcall import ALLOW_HOW, FOUND, hold, skip, summary
 from .vault import Vault
 
 NEW_FILE_MAX = 4 * 512 * 1024  # a new file larger than this is not read (4 x hook.PRIME_MAX_BYTES)
@@ -339,7 +339,7 @@ def _git_hold(command: str, cwd: str, vault: Vault, powershell: bool) -> dict | 
     what = "; ".join(pairs[:3]) + (f" (and {len(pairs) - 3} more)" if len(pairs) > 3 else "")
     key = "\0".join([command, *sorted({value for *_, value in found})])  # your yes covers these values, not later ones
     return hold(key, f"Cloakroom held this git {verb}: {what}. A pushed secret can't be called back. Move the "
-                          f"value to .env (git-ignored) and unstage it, or, to {verb} anyway, type cr: allow, then ask "
-                          f"Claude to run the same command again: it passes once, within {HOLD_MINUTES} min. Claude: "
+                          f"value to .env (git-ignored) and unstage it, or, to {verb} anyway, "
+                          f"{ALLOW_HOW.format(agent='Claude', what='command')} Claude: "
                           "don't change or re-encode the value to get past this; ask the user.",
                  f"git {verb}: would hold ({summary([k for _, _, k, *_ in found])})")
