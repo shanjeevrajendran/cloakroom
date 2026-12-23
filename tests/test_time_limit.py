@@ -222,7 +222,9 @@ def test_the_service_does_not_start_a_check_for_a_caller_with_no_time_left(servi
     monkeypatch.setattr(client, "seconds_left", lambda most=None: 5.0)  # the request itself gets through
     real = client.urllib.request.Request
 
-    def no_time(url, data, headers):  # as sent with nothing left on the hook's clock
+    def no_time(url, data=None, headers=(), **more):  # as sent with nothing left on the hook's clock
+        if data is None:  # the look at /health before it
+            return real(url, **more)
         return real(url, json.dumps({**json.loads(data), "seconds": 0.0}).encode(), headers)
     monkeypatch.setattr(client.urllib.request, "Request", no_time)
     with pytest.raises(client.Unavailable, match="longer than the agent waits"):

@@ -22,6 +22,7 @@ _FOUND: list[tuple[str, str]] = []  # (placeholder, kind) found during the curre
 _EXTRA: dict = {}  # extra event-log fields for this hook call (session start: version, mode, hooks)
 _CALLER = {"session": "", "asks": False}  # whose hook call this is, and whether a hold can ask you (hook._handle)
 _ASKS: list[str] = []  # the holds of this hook call that ask you: what each one is about
+_PASSED: list[str] = []  # the holds of this hook call that you allowed (as in held.json), when one call has more
 _SKIPS: list[tuple] = []  # checks this hook call let through without running in full: (reason, check, what, say, extra)
 
 
@@ -108,10 +109,13 @@ def _arm_held() -> str:
 
 def _allowed_once(command: str) -> bool:
     """The command you allowed with cr: allow, run unchanged: it passes this one time."""
-    state = _read_held()
+    state, mac = _read_held(), _command_mac(command)
     if not (state and state.get("armed") and state.get("until", 0) > time.time()
-            and state.get("mac") == _command_mac(command)):
+            and mac in (state.get("mac"), *state.get("passed", ()))):
         return False
+    _PASSED.append(mac)
+    if mac != state.get("mac"):  # you allowed this hold before the call's next one: that one uses the answer up
+        return True
     _save_held({s: h for s, h in _all_held().items() if s != state["session"]})
     return True
 
@@ -130,7 +134,8 @@ def _hold(key: str, reason: str, dry: str = "") -> dict | None:
     if _CALLER["asks"]:  # up to the sentence about cr: allow (the last one: a held command can hold those words too)
         _ASKS.append(reason.rpartition("type cr: allow")[0].rpartition(". ")[0] + ".")
         return None
-    _write_held({"session": _CALLER["session"], "mac": _command_mac(key), "at": time.time(), "armed": False})
+    _write_held({"session": _CALLER["session"], "mac": _command_mac(key), "at": time.time(), "armed": False,
+                 "passed": list(_PASSED)})
     _ACTION[0] = "held"
     return _deny(reason)
 

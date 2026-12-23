@@ -9,6 +9,7 @@ def isolated_home(tmp_path, monkeypatch):
     """Every test gets its own CLOAKROOM_HOME, rules mode, and an environment vault key (never the OS store)."""
     monkeypatch.setenv("CLOAKROOM_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CLOAKROOM_MODE", "rules")
+    monkeypatch.setenv("CLOAKROOM_PORT", "1")  # never the service of a real install: a test can stop what runs there
     monkeypatch.setenv("CLOAKROOM_VAULT_KEY", base64.b64encode(b"k" * 32).decode())
     # the tests stand in for your own terminal: no agent marker, a terminal (test_injection_replay checks the refusal)
     from cloakroom import cli

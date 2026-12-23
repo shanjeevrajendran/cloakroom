@@ -208,14 +208,19 @@ def _rules_until_warm():
     """Gemini goes on unchecked when a hook runs past its timeout, so a hook never waits for the model to load: until
     the service answers, this call runs on the rules in-process, and the service is started for the next one.
     True when this call runs on the rules."""
-    from . import client, config
+    from . import build, client, config
     cfg = config.load()
-    if cfg["mode"] != "full" or client.health(cfg["port"]) is not None:
+    if cfg["mode"] != "full":
         return False
-    import socket
-    try:  # something listening but not answering yet: the service is loading the model
-        socket.create_connection(("127.0.0.1", cfg["port"]), 0.5).close()
-    except OSError:
+    h = client.health(cfg["port"])
+    if h is not None:
+        if h.get("service") != "cloakroom" or not build.outdated(h, build.on_disk()):
+            return False
+        try:  # it runs the code from before an upgrade: replaced now, and this call doesn't wait for the new one
+            client.switch(cfg["port"])
+        except client.Unavailable:
+            return False  # the full check then fails closed, and says why
+    elif not client._listening(cfg["port"]):  # else the service is loading the model
         client.start_background()
     os.environ["CLOAKROOM_MODE"] = "rules"  # this process only
     return True

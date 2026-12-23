@@ -14,13 +14,14 @@ import os
 import re
 import sys
 import time
+from urllib.parse import unquote_plus, urlsplit
 
 from . import client, config, crypto, decode, egress, engine, events, filelog, handoff, history, media, money, safe, shell
 # The git commit and push check (gitcheck.py) and what one hook call notes down and how a call is held (hookcall.py)
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
                        _git_steps, _git_would_commit, commit_hashes, git_added)
-from .hookcall import (ALLOW_HOW, ASK_MODES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE,  # noqa: F401
+from .hookcall import (ALLOW_HOW, ASK_MODES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE, _PASSED,  # noqa: F401
                        _SKIPS, _allowed_once, _arm_held, _ask, _command_mac, _deny, _dry, _held_file,
                        _hold, _read_held, _skip, _summary, _write_held)
 from .hookentry import STRUCTURAL, _withhold, closed
@@ -535,7 +536,11 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
     cmd = (data.get("tool_input") or {}).get("command", "")
     reverse = bool(re.search(r"\brev\b|\[array\]::Reverse|-join\s*\(.*\[-1", cmd))
     msg = ("[Cloakroom withheld this output: it holds secrets or personal data in an encoded or spaced-out "
-           "form it can't mask safely. Read the file directly instead; Cloakroom masks it on the way in.]")
+           "form it can't mask safely. " + (
+               "This was a direct read already, so the same read gives the same answer. Claude: read the file in "
+               "smaller parts (offset and limit); the parts without that data come through. If the rest matters, ask "
+               "the user to open the file and look.]" if data.get("tool_name") == "Read" else
+               "Read the file directly instead; Cloakroom masks it on the way in.]"))
     hits = []
 
     def check(t):
@@ -1292,10 +1297,99 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
               for m in client.mask(json.dumps(part), session, roots=[cwd])["masked"]}.values()
     if masked:
         _FOUND.extend((p, k) for p, k, _ in masked)
-        kinds = _summary([k for _, k, _ in masked])
+        sites, inside = _page_sites(tool, args, masked, session)
+        if sites:
+            return _page_hold(tool, args, sites)
+        kinds = _summary([k for _, k, _ in masked] + inside)
         return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
             f"Cloakroom: {tool} would send {kinds} off this machine. Use the placeholders instead of real values.")
     return None
+
+
+OPENS_PAGE = {"navigate", "browser_navigate", "preview_start"}  # browser tools that open the address in "url"
+
+
+def _opened_pages(tool: str, args: dict) -> tuple[list[str], str]:
+    """(the web addresses this call opens, everything else it sends as JSON)."""
+    name = tool.rsplit("__", 1)[-1] if tool.startswith("mcp__") else ""
+    if tool == "WebFetch" or name in OPENS_PAGE:
+        calls, rest = [args], []
+    elif name == "browser_batch" and isinstance(args.get("actions"), list):
+        steps = args["actions"]
+        opens = [isinstance(s, dict) and s.get("name") in OPENS_PAGE and isinstance(s.get("input"), dict) for s in steps]
+        calls = [s["input"] for s, o in zip(steps, opens) if o]
+        rest = [s for s, o in zip(steps, opens) if not o] + [{k: v for k, v in s.items() if k != "input"}
+                                                             for s, o in zip(steps, opens) if o]
+        rest.append({k: v for k, v in args.items() if k != "actions"})
+    else:
+        return [], ""
+    pages = [c["url"] for c in calls if isinstance(c.get("url"), str)]
+    rest += [{k: v for k, v in c.items() if k != "url"} for c in calls]
+    if tool == "WebFetch" and pages and isinstance(args.get("prompt"), str):  # it may name the page it is about
+        rest = [{**rest[0], "prompt": args["prompt"].replace(pages[0], "")}]
+    return pages, json.dumps(rest)
+
+
+def _page_sites(tool: str, args: dict, masked, session: str) -> tuple[list[str], list[str]]:
+    """The sites to ask about, when all that was found in this call is the web address of a page it opens: ([], []) when
+    it isn't, ([], kinds) when the address holds other data. The finding for the whole address hides what is inside
+    it, so the address is read again: decoded as a whole by the rules, and piece by piece in full."""
+    if any(kind != "URL" for _, kind, _ in masked):
+        return [], []
+    pages, rest = _opened_pages(tool, args)
+    vault = handoff.vault_for(session)
+    sites, inside = [], set()
+    for ph, _, _ in masked:
+        value = vault.by_placeholder.get(ph)
+        found_in = [p for p in pages if value and value in json.dumps(p)]
+        if not found_in or value in rest:
+            return [], []
+        for page in found_in:
+            site, whole, pieces = _address_parts(page)
+            if not site:
+                return [], []
+            cfg = config.load()
+            inside |= engine.kinds_in([whole], vault, "rules", cfg["allow"], cfg["always"])
+            inside |= client.look(pieces, session)
+            if site not in sites:
+                sites.append(site)
+    inside.discard("URL")
+    return ([], sorted(inside)) if inside else (sites, [])
+
+
+def _address_parts(address: str) -> tuple[str, str, list[str]]:
+    """(the site's name, the address decoded, each piece of its path, query and fragment decoded). The name is ""
+    when the address can't be read or holds a sign-in."""
+    def plain(s):
+        for _ in range(5):  # encoded more than once
+            s, before = unquote_plus(s), s
+            if s == before:
+                break
+        return s
+    try:
+        u = urlsplit(address if "://" in address else "https://" + address)
+        site = u.hostname or ""
+    except ValueError:
+        return "", "", []
+    # only what a browser reads the same way: no sign-in, no other scheme ("data:...", "https:site.com")
+    if "@" in u.netloc or u.scheme not in ("http", "https") or ("://" not in address and re.match(r"[^/?#]*:(?!\d)", address)):
+        return "", "", []
+    pieces = [*u.path.split("/"), u.fragment, *re.split("[&;/]", u.fragment)]
+    for pair in re.split("[&;]", u.query):
+        pieces += [pair.partition("=")[0], pair.partition("=")[2]]
+    pieces = list(dict.fromkeys(plain(p).strip() for p in pieces))
+    return re.sub(r"[^a-z0-9.:-]", "?", site)[:100], plain(address), [p for p in pieces if len(p) >= 4]
+
+
+def _page_hold(tool: str, args: dict, sites: list[str]) -> dict | None:
+    """Ask before a page is opened whose web address may carry something private. Its key isn't the site hold's: one
+    call can be held for both, and your two answers must add up."""
+    _NOTE[0], _EXTRA["hold"] = "web address", "web-address"
+    return _hold(f"{tool}\0{json.dumps(args, sort_keys=True)}\0page",
+                 f"Cloakroom held this call: it opens a page on {', '.join(sites)}, and the web address may carry "
+                 "something private. Opening the page would send the address to that site. To open it anyway, "
+                 f"{ALLOW_HOW.format(agent='Claude', what='call')} Claude: don't change the call to get past this; ask "
+                 "the user.", f"{tool}: would hold (web address)")
 
 
 def _install_note(cfg: dict) -> str | None:
@@ -1423,6 +1517,7 @@ def _handle(event: str, data: dict) -> dict | None:
     _EXTRA.clear()
     _SKIPS.clear()
     _ASKS.clear()
+    _PASSED.clear()
     _ACTION[0] = _NOTE[0] = ""
     _CALLER.update(session=str(data.get("session_id", "default")), asks=data.get("permission_mode") in ASK_MODES
                    and data.get("_cloakroom_agent", "claude") == "claude")

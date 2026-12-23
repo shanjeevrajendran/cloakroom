@@ -949,6 +949,12 @@ def _repeats_one_pass(text: str, wanted: list[tuple[str, str]]) -> list[rules.Fi
     return out
 
 
+def kinds_in(texts, vault: Vault | None, mode: str = "full", allow=(), always=()) -> set[str]:
+    """The kinds of data found in any of the texts, each read alone. Nothing is stored."""
+    known = known_values(vault, always)
+    return {f.kind for t in texts for f in detect(t, mode, allow, always, known=known)[0]}
+
+
 def mask(text: str, vault: Vault | None = None, mode: str = "full", allow=(), always=(), ocr: bool = False,
          files: dict | None = None, commits=()) -> Result:
     vault = vault if vault is not None else Vault()

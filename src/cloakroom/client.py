@@ -1,15 +1,19 @@
 """Client for the local service, used by hooks. In rules mode it can run in-process without the service."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
+import signal
+import socket
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 
-from . import config, engine, filelog, handoff
+from . import build, config, engine, filelog, handoff, store
 
 
 class Unavailable(RuntimeError):
@@ -54,7 +58,7 @@ def _wait_until_up(port: int, seconds: float) -> bool:
 
 
 class _Down(Exception):
-    """Nothing is listening yet."""
+    """Nothing is listening, or the service stopped before it answered."""
 
 
 def _timed_out(e: BaseException) -> bool:
@@ -75,7 +79,7 @@ def _once(req, timeout: float, port: int) -> dict:
         if not is_cloakroom(port):
             raise Unavailable(port_taken(port)) from e
         raise Unavailable(detail.get("detail") or detail.get("error") or f"HTTP {e.code}") from e
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         if _timed_out(e):
             # the service is there and busy (a long check, or still loading its model). Asking again would make
             # it do the work twice, and starting a second service helps nothing: this call fails closed.
@@ -85,26 +89,165 @@ def _once(req, timeout: float, port: int) -> dict:
 
 def _post(path: str, body: dict, timeout: float | None = None, wait: float | None = None) -> dict:
     """timeout: the most seconds for one request; the hook's clock (start_clock) caps it."""
-    cfg = config.load()
+    port = config.load()["port"]
 
     def request():
         left = seconds_left(timeout)
-        sent = {**body, "seconds": round(left, 2)} if path == "/mask" else body  # the service stops there too
-        return urllib.request.Request(f"http://127.0.0.1:{cfg['port']}{path}", json.dumps(sent).encode(),
+        sent = {**body, "seconds": round(left, 2)} if path in ("/mask", "/look") else body  # the service stops there too
+        return urllib.request.Request(f"http://127.0.0.1:{port}{path}", json.dumps(sent).encode(),
                                       {"Content-Type": "application/json", "X-Cloakroom-Token": config.token()}), left
+    for _ in range(3):  # another call may find the service outdated and stop it between these two steps
+        _current_service(port, STARTUP_WAIT if wait is None else wait, timeout)
+        try:
+            return _once(*request(), port)
+        except _Down:
+            continue
+    raise Unavailable("cloakroom service stopped answering; run: cloakroom doctor")
+
+
+def _current_service(port: int, wait: float, timeout: float | None = None):
+    """Returns once Cloakroom's service answers on the port and runs the installed code: starts it when nothing is
+    there, replaces it when it runs other code (build.py). Before that no text is sent to it."""
+    h, ours = health(port), False  # ours: this call started it
+    for _ in range(3):
+        if h is None:  # nothing there, or a service that is still loading the model or busy
+            if not _listening(port):
+                start_background()
+                ours = True
+            if _UNTIL[0]:  # a hook's clock runs: not past it
+                wait = min(wait, max(0.0, seconds_left()))
+            if not _wait_until_up(port, wait if ours else min(wait, seconds_left(timeout))):
+                raise Unavailable("cloakroom service is starting; try again in a few seconds" if ours or not wait else SLOW)
+            h = health(port) or {}
+        if h.get("service") != "cloakroom":
+            raise Unavailable(port_taken(port))
+        if not build.outdated(h, build.on_disk()):
+            return
+        switch(port)
+        h, ours = None, True
+    raise Unavailable(old_service(port))
+
+
+def switch(port: int):
+    """Replace a service that runs other code than the installed one. One hook at a time does it; the next one finds
+    the new service there. Only a process proven to be this home's `cloakroom serve` is stopped: its command line
+    says so and it takes this home's token. Anything else stays, and the check fails closed."""
     try:
-        return _once(*request(), cfg["port"])
-    except _Down:
-        start_background()
-    wait = STARTUP_WAIT if wait is None else wait
-    if _UNTIL[0]:  # a hook's clock runs: not past it
-        wait = min(wait, max(0.0, seconds_left()))
-    if not _wait_until_up(cfg["port"], wait):
-        raise Unavailable("cloakroom service is starting; try again in a few seconds")
+        with store.locked(config.private_dir() / "serve.lock", max(0.0, seconds_left(20))):
+            _replace(port)
+    except store.Busy as e:
+        raise Unavailable("cloakroom service is being replaced after an upgrade; try again in a few seconds") from e
+
+
+def _replace(port: int):
+    h = health(port)
+    if h is None or h.get("service") != "cloakroom" or not build.outdated(h, build.on_disk()):
+        return  # another hook was first
+    pid = service_pid(port)
+    if pid is None or not _takes_our_token(port):
+        raise Unavailable(old_service(port))
     try:
-        return _once(*request(), cfg["port"])
-    except _Down as e:
-        raise Unavailable("cloakroom service stopped answering; run: cloakroom doctor") from e
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError as e:
+        raise Unavailable(old_service(port)) from e
+    if not _until(lambda: not _listening(port) or service_pid(port) not in (pid, None), 10):
+        raise Unavailable(old_service(port))
+    if _listening(port):  # another hook found nothing there and started the new one
+        return
+    start_background()
+    _until(lambda: _listening(port), 10)  # it listens before it loads the model: the next hook sees it
+
+
+def _until(done, seconds: float) -> bool:
+    end = time.monotonic() + max(0.0, seconds_left(seconds))
+    while not done():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _listening(port: int) -> bool:
+    """Something holds the port, also when it doesn't answer yet (a loading service resets or keeps waiting the calls
+    that don't fit in its queue): only a refused connection says that nothing is there."""
+    try:
+        socket.create_connection(("127.0.0.1", port), 0.5).close()
+    except ConnectionRefusedError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def old_service(port: int) -> str:
+    return (f"the program on port {port} is an older Cloakroom service that could not be replaced. Quit the program named "
+            "'cloakroom serve' (it starts again by itself), or restart your computer")
+
+
+def _takes_our_token(port: int) -> bool:
+    """An empty request that carries this home's token. Cloakroom's service takes the token, then finds no request in it."""
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/restore", b"", {"X-Cloakroom-Token": config.token()})
+    try:
+        urllib.request.urlopen(req, timeout=5).close()
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code == 500 and json.load(e) == {"error": "JSONDecodeError"}
+        except (ValueError, OSError):
+            return False
+    except (OSError, http.client.HTTPException):
+        return False
+    return False
+
+
+def service_pid(port: int) -> int | None:
+    """The process listening on the port, when its command line is `cloakroom serve`. None when that can't be told."""
+    try:
+        pid = _listener(port)
+        return pid if pid and is_service_command(_command_line(pid)) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def is_service_command(command: str) -> bool:
+    return bool(re.search(r"""(?:^|[\s"/\\])cloakroom(?:\.exe)?"?\s+serve\s*$""", command))
+
+
+def _run(*argv: str) -> str:
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    return subprocess.run(argv, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, **flags).stdout
+
+
+def _listener(port: int) -> int | None:
+    """The process id that listens on 127.0.0.1:port, among the processes this user can see."""
+    if os.name == "nt":
+        found = {int(line.split()[-1]) for line in _run("netstat", "-ano", "-p", "TCP").splitlines()
+                 if line.split()[1:3] == [f"127.0.0.1:{port}", "0.0.0.0:0"]}
+    elif sys.platform == "darwin":
+        found = {int(n) for n in _run("/usr/sbin/lsof", "-nP", "-t", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN").split()}
+    else:
+        with open("/proc/net/tcp") as f:
+            rows = [line.split() for line in f][1:]
+        sockets = {f"socket:[{r[9]}]" for r in rows if r[1] == f"0100007F:{port:04X}" and r[3] == "0A"}  # listening
+        found = set()
+        for pid in filter(str.isdigit, os.listdir("/proc") if sockets else ()):
+            try:
+                if any(os.readlink(f"/proc/{pid}/fd/{fd}") in sockets for fd in os.listdir(f"/proc/{pid}/fd")):
+                    found.add(int(pid))
+            except OSError:  # another user's process, or one that just ended
+                continue
+    return found.pop() if len(found) == 1 else None
+
+
+def _command_line(pid: int) -> str:
+    if os.name == "nt":
+        return _run("powershell", "-NoProfile", "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine").strip()
+    if sys.platform == "darwin":
+        return _run("/bin/ps", "-ww", "-o", "command=", "-p", str(pid)).strip()
+    with open(f"/proc/{pid}/cmdline") as f:
+        return f.read().replace("\0", " ").strip()
 
 
 def dashboard_code() -> str:
@@ -163,6 +306,14 @@ def mask(text: str, session: str, ocr: bool = False, roots: list[str] | None = N
     return _post("/mask", {"text": text, "session": session, **({"ocr": True} if ocr else {}),
                            **({"roots": roots, "read": read} if roots else {}),
                            **({"commits": sorted(commits)} if commits else {})})
+
+
+def look(texts: list[str], session: str) -> set[str]:
+    """The kinds of data in any of the texts, each read alone. Nothing is stored or remembered."""
+    cfg = config.load()
+    if cfg["mode"] == "rules":
+        return engine.kinds_in(texts, handoff.vault_for(session), "rules", cfg["allow"], cfg["always"])
+    return set(_post("/look", {"texts": texts, "session": session})["kinds"])
 
 
 def restore(text: str, session: str) -> dict:
