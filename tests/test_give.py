@@ -172,7 +172,7 @@ def test_bad_names_and_empty_values_are_refused(project, monkeypatch, capsys):
     assert give("a" * 41, monkeypatch, capsys)[0] == 2
 
 
-@pytest.mark.parametrize("prompt", ["cr: give STRIPE_KEY", "Please cr: give STRIPE_KEY thanks", f"cr: give {VALUE}"])
+@pytest.mark.parametrize("prompt", [f"cr: give {VALUE}", f"cr: give STRIPE_KEY {VALUE}"])  # a bare name: test_allow_prompt
 def test_cr_give_in_a_prompt_is_stopped_with_the_terminal_command(prompt, project):
     out = hook("prompt", {"prompt": prompt}, project)
     assert out["decision"] == "block" and "cloakroom give NAME" in out["reason"] and "\n" not in out["reason"]

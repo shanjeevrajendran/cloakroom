@@ -486,6 +486,57 @@ KNOWN_KINDS = {"SECRET", "PASSWORD", "CARD", "SSN", "IBAN", "ACCOUNT", "BANK"}
 SEED_KINDS = KNOWN_KINDS | decode.HASH_ONLY
 
 
+# The ids the Claude app gives a session and a tool call, and a background task's id where the app writes it. The model
+# takes them for accounts, names or keys.
+_SESSION_ID = r"_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+_CALL_ID = r"toolu_01[A-Za-z0-9]{22}"
+_TASK_ID = r"(?:[a-z][a-z0-9]{8}|a[0-9a-f]{16})"
+_TASK_PLACE = r"(?:(?<=<task-id>)|(?<=/tasks/))%s(?=</task-id>|\.output\b)"
+_APP_ID = re.compile(rf"(?<![A-Za-z0-9_])(?:local{_SESSION_ID}(?![\w-])|{_CALL_ID}(?!\w))|{_TASK_PLACE % _TASK_ID}")
+_APP_ID_VALUE = re.compile(rf"[^\w]*(?:(?:local)?{_SESSION_ID}|{_CALL_ID})")
+_APP_ID_PART = re.compile(rf"[\W_]*(?:{_TASK_ID}|(?:local_)?[0-9a-f]{{4,12}}(?:-[0-9a-f]{{4,12}})*)-?")
+
+
+def _trimmed(text: str, a: int, b: int) -> int:
+    """Where a finding starts without the ">" or "_" the model took along."""
+    while a < b and not text[a].isalnum():
+        a += 1
+    return a
+
+
+def app_task_id(text: str, a: int, b: int) -> bool:
+    """text[a:b] is a background task's id: where the app writes it, or, with a digit in it, anywhere in a text that
+    has it in such a place too."""
+    a = _trimmed(text, a, b)
+    v = text[a:b]
+    if not re.fullmatch(_TASK_ID, v):
+        return False
+    place = re.compile(_TASK_PLACE % v)
+    return bool(place.match(text, a) or any(c.isdigit() for c in v) and place.search(text))
+
+
+def _app_id_copy(text: str, a: int, b: int) -> bool:
+    """A copy of a value seen before is a task's id, or whole groups of a session id it stands in ("-b6861b517272": the
+    model can cut one short). Digits alone never count: they can be an account number."""
+    if app_task_id(text, a, b):
+        return True
+    a = _trimmed(text, a, b)
+    return (any(c.isalpha() for c in text[a:b]) and not (a and text[a - 1].isalnum()) and not text[b:b + 1].isalnum()
+            and any(m.start() <= a and b <= m.end() for m in _APP_ID.finditer(text, max(0, a - 60), b + 60)))
+
+
+def app_id(value: str, kind: str, text: str) -> bool:
+    """A value taken for private data earlier in the session is an id of the Claude app: by its form, or, for a task's
+    id or a part of a session's (too short to tell alone, so never one held as a key), by where every copy of it
+    stands in this text."""
+    if _APP_ID_VALUE.fullmatch(value):
+        return True
+    if kind in ("SECRET", "PASSWORD") or not _APP_ID_PART.fullmatch(value):
+        return False
+    copies = [m.span() for m in re.finditer(re.escape(value), text)]
+    return bool(copies) and all(_app_id_copy(text, a, b) for a, b in copies)
+
+
 def known_values(vault: Vault | None, always=()) -> dict[str, str]:
     """{value: kind} for the session's known secrets (vault values of the kinds above, not copies derived from one)
     and your exact always-mask values. Never logged."""
@@ -493,7 +544,8 @@ def known_values(vault: Vault | None, always=()) -> dict[str, str]:
     if vault is not None:
         for ph, v in vault.by_placeholder.items():
             kind = ph.split("_")[1]
-            if kind in SEED_KINDS and len(v) >= decode.KNOWN_MIN and ph not in vault.derived:
+            if kind in SEED_KINDS and len(v) >= decode.KNOWN_MIN and ph not in vault.derived \
+                    and not _APP_ID_VALUE.fullmatch(v):
                 out[v] = kind
     for entry, kind in always:
         if not entry.startswith("re:") and len(entry) >= decode.KNOWN_MIN:
@@ -522,6 +574,22 @@ def _logged(text: str, files: dict) -> list[rules.Finding]:
     return out
 
 
+# The browser tools a browser_batch step names in its "name" field (Claude in Chrome and the desktop app's own
+# browser). The model reads "name": "computer" as a person, and then the wait's duration beside it as that person's
+# date, so a batch of plain steps was stopped where the same calls one by one went through.
+BROWSER_TOOLS = {"computer", "navigate", "find", "form_input", "get_page_text", "read_page", "javascript_tool",
+                 "read_console_messages", "read_network_requests", "resize_window", "gif_creator", "upload_image",
+                 "file_upload", "tabs_context", "tabs_context_mcp", "tabs_create", "tabs_create_mcp", "tabs_close",
+                 "tabs_close_mcp", "tabs_select"}
+_NAME_FIELD = re.compile(r'"name":[ \t]*"$')
+
+
+def _tool_name(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] is one of the browser tools, as the whole value of a "name" field."""
+    return text[start:end] in BROWSER_TOOLS and text[end:end + 1] == '"' \
+        and bool(_NAME_FIELD.search(text, max(0, start - 12), start))
+
+
 class _Where:
     """What the checks below need to know about the text around a finding."""
 
@@ -536,7 +604,8 @@ class _Where:
         """Where the people in the text are, worked out at the first model date."""
         if self._people is None:
             self._people = [(n.start, n.end) for n in self._found
-                            if n.kind == "PERSON" and not _own_account(n.value(self.text))]
+                            if n.kind == "PERSON" and not _own_account(n.value(self.text))
+                            and not _tool_name(self.text, n.start, n.end)]
         return self._people
 
 
@@ -608,8 +677,36 @@ def _part_of_a_word(f: rules.Finding, w: _Where):
             return safe.reason(w.text[a:b], f.kind, f.keyed)
 
 
-# a browser tool's tab number: "tabId":1893274651, tabId 1893274651, Tab ID: 1893274651, "tabGroupId": ...
-_TAB_ID = re.compile(r"""(?i)(?<![A-Za-z0-9])tab(?:[_ ]?group)?[_ ]?id\\*["']?[ \t]*[:=]?[ \t]*\\*["']?$""")
+# a browser tool's tab number: "tabId":1893274651, tabId 1893274651, Tab ID: 1893274651, "tabGroupId": ...,
+# "selectedTabId":1893274651, and the browser tools' own messages "Closed tab 1893274651." and "Opened in tab ..."
+_TAB_ID = re.compile(r"""(?i)(?:(?<![A-Za-z0-9])|(?<=selected))tab(?:[_ ]?group)?[_ ]?id\\*["']?[ \t]*[:=]?[ \t]*\\*["']?$"""
+                     r"""|(?<![A-Za-z0-9])(?:closed|opened in) tab[ \t]+$""")
+
+
+# "the executor reads", "each planner", "an orchestrator's": a lower-case word the same text uses right after an
+# article or a determiner is a common noun there, not a name ("maria writes", never "the maria").
+_DETERMINER = r"(?i:the|a|an|each|every|any|another|this|that|our|your|their|its)"
+
+
+def common_noun(word: str, text: str) -> bool:
+    """Whether word, one lower-case word of six letters or more, is used in text as a common noun: right after an
+    article or a determiner somewhere in it ("the planner", "each planners"). The model's first reading of a word
+    in an owner's slot ("owner: planner") is a person's name."""
+    w = word.strip()
+    if not re.fullmatch(r"[a-z]{6,}", w):
+        return False
+    stem = w[:-1] if w.endswith("s") else w
+    return bool(re.search(rf"(?<![\w-]){_DETERMINER}\s+{stem}s?(?![\w-])", text))
+
+
+def _browser_tool(f: rules.Finding, w: _Where):
+    if f.kind == "PERSON" and f.source.startswith("model:") and _tool_name(w.text, f.start, f.end):
+        return "a browser tool's name in a browser_batch step"
+
+
+def _common_noun(f: rules.Finding, w: _Where):
+    if f.kind == "PERSON" and f.source.startswith("model:") and common_noun(f.value(w.text), w.text):
+        return "a word the text uses as a common noun (after the, a, each...), not a name"
 
 
 def _tab_number(f: rules.Finding, w: _Where):
@@ -645,8 +742,26 @@ def _public_repo(f: rules.Finding, w: _Where):
             return "public git remote"
 
 
+def _app_id(f: rules.Finding, w: _Where):
+    """A finding on an id of the Claude app or a part of it, whatever kind it was taken for. One that runs on past the
+    id stays."""
+    a = _trimmed(w.text, f.start, f.end)
+    if any(m.start() <= a and f.end <= m.end() for m in _APP_ID.finditer(w.text, max(0, a - 60), f.end + 60)) \
+            or app_task_id(w.text, a, f.end):
+        return "an id of the Claude app (a session, a tool call or a background task)"
+
+
+def _code_call(f: rules.Finding, w: _Where):
+    """What follows a secret-like name in code, NAME = module.call( with a quote or the line's end next: the finding
+    is the call itself. A key inside its quotes is a finding of its own."""
+    if (f.source == "keyed-secret" and w.text[f.end:f.end + 1] in ('"', "'", "\n")
+            and re.fullmatch(r"(?:[A-Za-z_]\w{0,30}\.){1,3}[A-Za-z_]\w{0,30}\([rbfu]?", f.value(w.text))):
+        return "a function call in code"
+
+
 _CONTEXT_CHECKS = (_plain_date, _own_name, _cut_short, _spec_number, _xaml_name, _ui_text, _constant_number, _gpg_id,
-                   _test_card, _part_of_a_word, _tab_number, _commit_hash, _public_repo)
+                   _test_card, _part_of_a_word, _browser_tool, _common_noun, _tab_number, _commit_hash, _public_repo,
+                   _code_call, _app_id)
 
 
 def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
@@ -680,6 +795,9 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
         if _covered(own, own_starts, f.start, f.end):
             continue
         if f.source in ("your-rule", "file-log") or f.source.startswith("known"):  # no safe-value judgement
+            if f.source == "known" and f.kind not in ("SECRET", "PASSWORD") and _app_id_copy(text, f.start, f.end):
+                skipped.append((f.kind, f.source, "an id of the Claude app"))
+                continue
             keep.append(f)
             continue
         if f.source.startswith("model:") and (f.start, f.end) in rule_verdict:

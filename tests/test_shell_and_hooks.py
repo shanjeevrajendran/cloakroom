@@ -352,7 +352,7 @@ def test_pause_and_send_anyway(monkeypatch, capsys):
     assert blocked["decision"] == "block" and "cr!" in blocked["reason"] and "cr: pause 10m" in blocked["reason"]
     assert run_hook("prompt", {"session_id": "t", "prompt": "cr! mail sarah.klein@quillfeather.net"}, monkeypatch, capsys) is None
     out = run_hook("prompt", {"session_id": "t", "prompt": "cr: pause 10m"}, monkeypatch, capsys)
-    assert out["decision"] == "block" and "paused for 10 min" in out["reason"] and hook.paused_minutes() == 10
+    assert "decision" not in out and "paused for 10 min" in out["systemMessage"] and hook.paused_minutes() == 10
     out = run_hook("prompt", {"session_id": "t", "prompt": "mail sarah.klein@quillfeather.net"}, monkeypatch, capsys)
     assert "decision" not in out and "10 min left" in out["systemMessage"]
     run_hook("prompt", {"session_id": "t", "prompt": "cr: resume"}, monkeypatch, capsys)

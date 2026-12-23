@@ -4,8 +4,9 @@ The notes are per call: hook.handle() empties them when a call starts and writes
 hook is one process per call, so they are plain module values; cursor.py and githook.py, which run a check outside
 a hook call, write them too.
 
-A held call is denied and remembered as a keyed hash of its command (or of the tool name and its input), so the
-file never holds the command or a secret in it. Typing cr: allow arms it: the same call then passes once.
+A held call asks you in Claude Code's own approval prompt. Where no prompt is sure to reach you (ASK_MODES, another
+agent) it is denied and remembered, per session, as a keyed hash of its command (or of the tool name and its input),
+so the file never holds the command or a secret in it. Typing cr: allow arms it: the same call then passes once.
 """
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ _ACTION = [""]  # set when a prompt passes by your own choice (sent anyway, paus
 _NOTE = [""]  # extra detail for the hook.log line (OCR pages and time), never values
 _FOUND: list[tuple[str, str]] = []  # (placeholder, kind) found during the current hook call, for the event log
 _EXTRA: dict = {}  # extra event-log fields for this hook call (session start: version, mode, hooks)
+_CALLER = {"session": "", "asks": False}  # whose hook call this is, and whether a hold can ask you (hook._handle)
+_ASKS: list[str] = []  # the holds of this hook call that ask you: what each one is about
 _SKIPS: list[tuple] = []  # checks this hook call let through without running in full: (reason, check, what, say, extra)
 
 
@@ -44,7 +47,9 @@ def _dry(event: str, note: str) -> bool:
     return True
 
 
-HOLD_MINUTES = 10  # how long a held command can be allowed with cr: allow
+HOLD_MINUTES = 10  # how long a call you allowed with cr: allow may take to run
+# Claude Code's permission modes in which a hook's "ask" shows you a prompt. bypassPermissions can skip it.
+ASK_MODES = ("default", "acceptEdits", "plan", "auto")
 
 
 def _held_file():
@@ -58,26 +63,42 @@ def _command_mac(command: str) -> str:
     return hmac.new(config.token().encode(), command.encode(), hashlib.sha256).hexdigest()
 
 
-def _write_held(state: dict):
-    fd = os.open(_held_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _all_held() -> dict:
+    """{session: its held call}. A held call waits for your yes however long that takes."""
+    try:
+        held = json.loads(_held_file().read_text())["sessions"]
+        return {s: h for s, h in held.items() if isinstance(h, dict)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):  # none yet, or an older version's file
+        return {}
+
+
+def _save_held(held: dict):
+    tmp = _held_file().with_name(f"held.json.{os.getpid()}")  # replaced in one step: another session may be reading
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(state, f)
+        json.dump({"sessions": held}, f)
+    os.replace(tmp, _held_file())
+
+
+def _write_held(state: dict):
+    _save_held({**_all_held(), state["session"]: state})
 
 
 def _read_held() -> dict | None:
-    try:
-        state = json.loads(_held_file().read_text())
-    except (OSError, ValueError):
-        return None
-    return state if isinstance(state, dict) and state.get("until", 0) > time.time() else None
+    """This session's held call; for `cloakroom allow` in your terminal, which has no session, the last one held."""
+    held = _all_held()
+    if _CALLER["session"]:
+        return held.get(_CALLER["session"])
+    return max(held.values(), key=lambda h: h.get("at", 0), default=None)
 
 
 def _arm_held() -> str:
     """cr: allow - let the last held command run once (Claude can't type this: it is your prompt)."""
     state = _read_held()
     if not state:
-        return "Cloakroom: no command is being held right now, so there is nothing to allow."
-    state["armed"] = True
+        return ("Cloakroom: no command is being held in this session, so there is nothing to allow. Ask Claude to run it "
+                "again first.")
+    state.update(armed=True, until=time.time() + 60 * HOLD_MINUTES)
     _write_held(state)
     return ("Cloakroom: the held command may run once. Ask Claude to run it again, unchanged; a changed command is "
             "held again.")
@@ -86,24 +107,42 @@ def _arm_held() -> str:
 def _allowed_once(command: str) -> bool:
     """The command you allowed with cr: allow, run unchanged: it passes this one time."""
     state = _read_held()
-    if not (state and state.get("armed") and state.get("mac") == _command_mac(command)):
+    if not (state and state.get("armed") and state.get("until", 0) > time.time()
+            and state.get("mac") == _command_mac(command)):
         return False
-    _held_file().unlink(missing_ok=True)
+    _save_held({s: h for s, h in _all_held().items() if s != state["session"]})
     return True
 
 
 def _hold(key: str, reason: str, dry: str = "") -> dict | None:
-    """Hold a call until you type cr: allow: the deny answer with reason, and the call is noted (as a keyed hash of
-    key: the command, or the tool name and its input) so that only the same call passes, once, within HOLD_MINUTES.
-    None when this is that call, or in a dry run (dry: its log line; "" for a hold that a dry run keeps)."""
+    """Hold a call until you say yes. When Claude Code can ask you, what it is held for is noted and the checks go on
+    (None): _ask() puts the question once none of them refused the call. Else the deny answer with reason, until you
+    type cr: allow: the call is noted (as a keyed hash of key: the command, or the tool name and its input) so that
+    only the same call passes, once, within HOLD_MINUTES. None when this is that call, or in a dry run (dry: its log
+    line; "" for a hold that a dry run keeps)."""
     if _allowed_once(key):
         _ACTION[0] = "allowed once"
         return None
     if dry and _dry("pre", dry):
         return None
-    _write_held({"mac": _command_mac(key), "until": time.time() + 60 * HOLD_MINUTES, "armed": False})
+    if _CALLER["asks"]:  # up to the sentence about cr: allow (the last one: a held command can hold those words too)
+        _ASKS.append(reason.rpartition("type cr: allow")[0].rpartition(". ")[0] + ".")
+        return None
+    _write_held({"session": _CALLER["session"], "mac": _command_mac(key), "at": time.time(), "armed": False})
     _ACTION[0] = "held"
     return _deny(reason)
+
+
+def _ask(out: dict | None) -> dict | None:
+    """The checks' answer, with the holds that ask you put to it: a refusal stays a refusal."""
+    h = dict((out or {}).get("hookSpecificOutput") or {"hookEventName": "PreToolUse"})
+    if not _ASKS or h.get("permissionDecision") == "deny":
+        return out
+    asks = _ASKS + ([h["permissionDecisionReason"]] if h.get("permissionDecision") == "ask" else [])
+    h.update(permissionDecision="ask", permissionDecisionReason=" ".join(asks) + " Allow it only if you meant it: it "
+             "runs this once. (Claude: if it is not allowed, don't change the call to get past this.)")
+    _ACTION[0] = "held"
+    return {**(out or {}), "hookSpecificOutput": h}
 
 
 def _deny(reason: str) -> dict:

@@ -156,8 +156,8 @@ def check(kind: str, stdin=None, args=()) -> int:
         print(f"Cloakroom didn't check {what.replace(' (git hook)', '')}: {why}", file=sys.stderr)
     if not found:
         return 0
-    _record("pre", data, "held", [("", k) for _, _, k in found], ms)
-    pairs = list(dict.fromkeys(f"a {k} in {name}" for name, _, k in found))
+    _record("pre", data, "held", [("", k) for _, _, k, *_ in found], ms)
+    pairs = list(dict.fromkeys(f"a {k} in {name} line {n}" for name, _, k, n, _ in found))
     what = "; ".join(pairs[:3]) + (f" (and {len(pairs) - 3} more)" if len(pairs) > 3 else "")
     fix = "unstage it" if kind == "commit" else "take it out of those commits (git commit --amend, git rebase)"
     print(f"cloakroom: stopped this {kind}: it adds {what}. A pushed secret can't be called back: move the value to "

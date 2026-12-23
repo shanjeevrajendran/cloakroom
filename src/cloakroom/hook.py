@@ -15,14 +15,14 @@ import re
 import sys
 import time
 
-from . import client, config, crypto, decode, egress, engine, events, filelog, handoff, history, media, money, shell
+from . import client, config, crypto, decode, egress, engine, events, filelog, handoff, history, media, money, safe, shell
 # The git commit and push check (gitcheck.py) and what one hook call notes down and how a call is held (hookcall.py)
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
                        _git_steps, _git_would_commit, commit_hashes, git_added)
-from .hookcall import (HOLD_MINUTES, _ACTION, _EXTRA, _FOUND, _NOTE, _SKIPS, _allowed_once,  # noqa: F401
-                       _arm_held, _command_mac, _deny, _dry, _held_file, _hold, _read_held, _skip, _summary,
-                       _write_held)
+from .hookcall import (ASK_MODES, HOLD_MINUTES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE,  # noqa: F401
+                       _SKIPS, _allowed_once, _arm_held, _ask, _command_mac, _deny, _dry, _held_file,
+                       _hold, _read_held, _skip, _summary, _write_held)
 from .hookentry import STRUCTURAL, _withhold, closed
 from .vault import ANY_PLACEHOLDER, OLD_FORMAT, PLACEHOLDER, Vault
 
@@ -109,9 +109,52 @@ def paused_minutes() -> int:
     return max(0, -(-int(left) // 60)) if left > 0 else 0
 
 
+# The blocks the Claude app puts in a prompt beside your words: its notes, other sessions' messages, a command's output,
+# text you pasted. They can quote anything, a cr: command too.
+_BLOCKS = ("(?:system-reminder|side-sessions-event|task-notification|cross-session-message|agent-message|ci-monitor-event|"
+           "scheduled-task|pasted_content|local-command-(?:caveat|stdout|stderr)|command-(?:name|message|args)|"
+           "bash-(?:input|stdout|stderr))")
+_BLOCK_OPEN = re.compile(rf"(?m)^[ \t]*<{_BLOCKS}(?:\s[^<>]*)?>")
+_BLOCK_CLOSE = re.compile(rf"</{_BLOCKS}>")
+_ANY_TAG = re.compile(r"<(/?)([A-Za-z][\w-]*)")
+
+
+def _own_words(prompt: str) -> str:
+    """The part of a prompt that is yours for certain; only a command there counts. After blocks that come first, it
+    starts at the last closing tag: a block's text can fake its own end, but the real one still follows. "" when even
+    then a tag closes that never opened (a block this list doesn't know)."""
+    first = _BLOCK_OPEN.search(prompt)
+    if not first:
+        return prompt
+    if prompt[:first.start()].strip():
+        return prompt[:first.start()]
+    end = max((m.end() for m in _BLOCK_CLOSE.finditer(prompt)), default=len(prompt))
+    opened = set()
+    for m in _ANY_TAG.finditer(prompt, end):
+        if m.group(1) and m.group(2) not in opened:
+            return ""
+        opened.add(m.group(2))
+    return prompt[end:]
+
+
+def _whose(r: dict) -> str:
+    """Which part of a stopped prompt holds the data, read from its masked copy: your words or a note of the app."""
+    copy = r.get("text", "")
+    own = _own_words(copy)
+    if own == copy:
+        return ""
+    note = copy.replace(own, "", 1) if own.strip() else copy
+    held = [p for p, k, _ in r["masked"] if k not in PROMPT_OK]
+    mine, app = any(p in own for p in held), any(p in note for p in held)
+    return (" It is in your own words and in a note the app attached." if mine and app else
+            " It is in your own words, not in the note the app attached." if mine else
+            " It is in a note the app attached, not in your own words." if app else "")
+
+
 def _control(prompt: str) -> dict | None:
     """Your own controls, typed as a prompt. They are answered here and never reach Claude (a block is the only way
-    a prompt hook can stop a prompt), so only you can pause: Claude never sees or sends these."""
+    a prompt hook can stop a prompt), so only you can pause: Claude never sends these. In Claude Code they
+    are answered without a stop (_not_stopped)."""
     if _ALLOW_CMD.match(prompt):
         _ACTION[0] = "allow armed"
         return {"decision": "block", "reason": _arm_held()}
@@ -209,12 +252,34 @@ def on_prompt(data: dict) -> dict | None:
     return out
 
 
+def _not_stopped(control: dict, prompt: str) -> dict | None:
+    """Claude Code shows a stopped prompt as an error, and your own control holds nothing private: it is answered and
+    goes on, and Claude is told what it did. cr: give is stopped only with something typed after it that isn't a bare
+    NAME (it may be the value); else None: the prompt is checked like any other."""
+    if _GIVE_CMD.search(prompt):
+        if re.match(r"\s*(?i:cr:\s*give)\s+(?![A-Z][A-Z0-9_]*\s*$)\S", prompt):
+            return control
+        _ACTION[0] = ""
+        return None
+    said = control["reason"]
+    todo = ("Run the call Cloakroom last held in this session again now, unchanged." if "may run once" in said else
+            "If Cloakroom held a call earlier in this conversation, run that same call again, unchanged: it will be held "
+            "or asked about anew. Else tell the user nothing is held." if _ALLOW_CMD.match(prompt) else
+            "Nothing else to do: say so in one line.")
+    return {"systemMessage": said, "hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "additionalContext":
+        f"The user typed a Cloakroom control, and Cloakroom has already acted on it: {said} {todo}"}}
+
+
 def _on_prompt(data: dict) -> dict | None:
     prompt = data.get("prompt", "")
-    control = _control(prompt)
+    own = _own_words(prompt)
+    control = _control(own)
+    if control and data.get("_cloakroom_agent", "claude") == "claude":
+        control = _not_stopped(control, own)
     if control:
         return control
-    if prompt.lstrip().lower().startswith("cr!"):  # you chose to send this one prompt as it is
+    if own.lstrip().lower().startswith("cr!"):  # you chose to send this one prompt as it is
         _ACTION[0] = "sent anyway"
         return None
     left = paused_minutes()
@@ -274,7 +339,7 @@ def on_scrub(data: dict) -> dict | None:
 def _stop_reason(kinds: str, r: dict | None = None) -> str:
     """Your prompt back with placeholders the session's vault holds, so the agent's later use of them is restored
     locally like any masked value. Without a copy (too long, or none made): the advice to use a file instead."""
-    head = STOPPED.format(kinds=kinds)
+    head = STOPPED.format(kinds=kinds) + _whose(r or {"masked": []})
     copy = (r or {}).get("text", "")
     if not copy or not all(p in copy for p, _, _ in r["masked"]):  # every value must have become a placeholder
         return f"{head} {TIP}"
@@ -427,13 +492,17 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
     def check(t):
         if len(t) < 6:
             return t
-        hit = decode.known_value_hit(t, secrets, as_typed=True)
+        # a word masked once as a name that this text uses as a common noun ("the planner"), or that is a job title,
+        # is an ordinary word here: not masked again, not a reason to withhold. Nor is an id of the Claude app.
+        seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t)
+                and (k != "PERSON" or not (safe.reason(v, k, False) or engine.common_noun(v, t)))}
+        hit = decode.known_value_hit(t, [v for v in secrets if v in seen], as_typed=True)
         shown = t
-        if not hit and decode.known_value_hit(t, known, as_typed=True, runs=False):
-            shown = _mask_seen(t, known, vault, kinds)
-            hit = decode.known_value_hit(shown, known, as_typed=True, runs=False)
+        if not hit and decode.known_value_hit(t, seen, as_typed=True, runs=False):
+            shown = _mask_seen(t, seen, vault, kinds)
+            hit = decode.known_value_hit(shown, seen, as_typed=True, runs=False)
         for view in ([] if hit else decode.views(t, reverse=reverse)):
-            if decode.known_value_hit(view, known) or client.mask(view, session, roots=roots)["masked"]:
+            if decode.known_value_hit(view, seen) or client.mask(view, session, roots=roots)["masked"]:
                 hit = True
                 break
         if hit:
@@ -1009,7 +1078,7 @@ def on_pre(data: dict) -> dict | None:
     hosts, key = _outbound(tool, args, cwd, tool == "PowerShell")
     if hosts:
         _EXTRA["dest"] = hosts
-    out = (_site_hold(hosts, key, tool, args, session, cwd) if hosts else None) or _on_pre(data)
+    out = _ask((_site_hold(hosts, key, tool, args, session, cwd) if hosts else None) or _on_pre(data))
     if hosts:
         _EXTRA["carries"] = egress.carried(json.dumps(args), _FOUND)
     if is_cursor and tool == "Bash":  # the command runs inside Cloakroom, which prints only masked output
@@ -1169,10 +1238,11 @@ def _restore_fields(data: dict, tool: str, args: dict, cwd: str, session: str, v
 
 def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None:
     """Everything else may leave the machine (web, MCP, subagent prompts): never restore; deny real values."""
-    r = client.mask(json.dumps(egress.without_plain_pages(tool, args)), session, roots=[cwd])
-    if r["masked"]:
-        _FOUND.extend((p, k) for p, k, _ in r["masked"])
-        kinds = _summary([k for _, k, _ in r["masked"]])
+    masked = {m[0]: m for part in egress.check_parts(tool, args)  # one entry per value, however many parts hold it
+              for m in client.mask(json.dumps(part), session, roots=[cwd])["masked"]}.values()
+    if masked:
+        _FOUND.extend((p, k) for p, k, _ in masked)
+        kinds = _summary([k for _, k, _ in masked])
         return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
             f"Cloakroom: {tool} would send {kinds} off this machine. Use the placeholders instead of real values.")
     return None
@@ -1301,7 +1371,10 @@ def _handle(event: str, data: dict) -> dict | None:
     _FOUND.clear()
     _EXTRA.clear()
     _SKIPS.clear()
+    _ASKS.clear()
     _ACTION[0] = _NOTE[0] = ""
+    _CALLER.update(session=str(data.get("session_id", "default")), asks=data.get("permission_mode") in ASK_MODES
+                   and data.get("_cloakroom_agent", "claude") == "claude")
     t0 = time.perf_counter()
     try:
         handoff.note_session(str(data.get("session_id", "default")), data.get("cwd") or os.getcwd())

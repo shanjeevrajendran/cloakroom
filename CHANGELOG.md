@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+- A held call now asks you. Claude Code shows its own approval prompt with what Cloakroom found and where ("a SECRET in app.py line 3"); before, only Claude was told. In bypass-permissions and don't-ask mode, and in the other agents, a held call is still stopped until you type `cr: allow`.
+- `cr: allow` works however old the hold is; before, it did nothing after 10 minutes. It releases only a call held in the same session; before, sessions shared one held call, so it could release another session's. For a commit or push it covers only the keys it was held for.
+- Claude Code no longer shows `cr: allow`, `cr: pause` and `cr: resume` as blocked prompts, and Claude runs the call you allowed without a second message.
+- The Claude app's own notes no longer stop a prompt. It attaches notes to what you type (a finished session, linked sessions, a background task), and the ids in them were read as account numbers or names. Those ids now stay readable in prompts, tool results and messages to a session. That holds in a running session too, where an earlier version already took one for private data and looked for it in everything after. A real key or account number in a note is still caught, and the stop message says whether it is in your own words or in the note.
+- `cr!` and the `cr:` commands work when the app puts a note before your words. Nothing inside a note, a pasted text or another session's message counts as a command.
+- A function call in code after a name like `TOKEN_RE` is no longer read as a secret. A key inside the call still is.
+- Browser tools: a `browser_batch` of plain steps (open a page, wait, read its text) is no longer stopped. The model took a step's tool name (`"name": "computer"`) for a person, and the wait beside it for that person's date. A browser tool's name in a step is no longer read as a name. An address or any other value in the batch that carries data is still stopped.
+- A browser tab's number stays a number in the browser tools' own messages too ("Closed tab …", "Opened in tab …", `selectedTabId`), so Claude can use that tab again.
+- Ordinary words are no longer masked as names for the rest of a session. When the model took a word for a name once (a role in an owner's slot, like "owner: executor"), that word was masked in every later output. A lower-case word the same text uses after "the", "a" or "each" now stays as it is, and "executor" counts as a job title. Names, capitalized or not, are still masked.
+
 ## 1.6.1 (2026-12-15)
 - Fewer false alarms in everyday Claude Code work (full mode); what was caught before is still caught. Browser tools: a tab's number stays a number, so Claude can use the tab. Opening a plain page on a few well-known sites (a claude.ai settings page, your Gmail inbox) is no longer stopped. An address that could carry data still is.
 - Git: short commit hashes stay readable. Cloakroom asks git whether each one is a commit in that repository; a code that only looks like a hash is still masked. Public GitHub, GitLab and Bitbucket repository addresses stay readable in `git remote -v` and `git push` too.

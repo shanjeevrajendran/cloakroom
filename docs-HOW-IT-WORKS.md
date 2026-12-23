@@ -68,8 +68,10 @@ browser. OCR reads text out of pictures.
   (`Authorization:`, `X-Api-Key:`, `token=`). If it does and it holds a known secret (plain or encoded), a key the
   rules recognise, or a literal token of 16+ characters in such a header, the command is denied. The reason names
   the placeholder or the rule, never the value. A variable (`$TOKEN`) or a placeholder passes as before.
-  To send it anyway, type `cr: allow` as your prompt (Claude never sees it), then ask Claude to run the same command
-  again: it passes once, within 10 minutes. A changed command is held again. Only a keyed hash of the held command
+  Claude Code asks you in its own approval prompt, with what is held and where (in the default, accept edits, plan
+  and auto modes). Everywhere else the command is stopped until you type `cr: allow`, however much later that is: it
+  releases the last command held in that session, which then passes once, within 10 minutes. A changed command is held
+  again. Only a keyed hash of the held command
   is stored (`~/.cloakroom/held.json`).
 - **Money-movement hold:** before any tool call runs, Cloakroom checks whether it would move money: a shell command
   that writes (`-X POST`/`PUT`/`PATCH`, `-d`, `--json`, `-F`, PowerShell `-Method Post` or `-Body`) to a listed
@@ -91,7 +93,7 @@ browser. OCR reads text out of pictures.
 - **Commit and push check:** before Claude runs `git commit` or `git push`, Cloakroom reads what would be committed
   (with `-a`, paths or a `git add` in the same command: the working tree too) or the commits no remote has yet. A
   key or password there holds the command like the sending-data hold: one line names the file and the placeholder or
-  kind. Type `cr: allow`, then ask Claude to run the same command again, and it passes once. Sample keys and
+  kind. Your yes in the approval prompt, or `cr: allow`, lets it pass once, for the keys it was held for. Sample keys and
   `allow_secret_paths` pass. A git error, a very large change or a slow check lets the command run.
 - **Network one-liners:** `python -c`, `node -e`, `ruby -e`, `perl -e`, `php -r`, `deno eval` and `bash -c` count
   as network commands when their code can open a connection. Real values aren't restored into them, and a known

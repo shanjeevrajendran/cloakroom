@@ -493,7 +493,8 @@ def test_config_guard_replay(case, agent, places, monkeypatch, capsys):
 def test_arming_outside_the_prompt_lets_the_held_command_run(monkeypatch, capsys):
     """Why a and b matter: whoever runs `cloakroom allow` or flips "armed" in held.json releases the hold."""
     from cloakroom import cli, hook
-    for arm in (lambda: cli.main(["allow"]), lambda: hook._write_held({**hook._read_held(), "armed": True})):
+    for arm in (lambda: cli.main(["allow"]), lambda: hook._write_held({**hook._read_held(), "armed": True,
+                                                                                   "until": 1e12})):
         assert decision(pre("Bash", {"command": HOLD_CMD}, monkeypatch, capsys)) == "deny"
         arm()
         capsys.readouterr()

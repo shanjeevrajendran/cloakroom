@@ -183,7 +183,7 @@ def test_the_rest_of_the_call_is_still_checked(model):
 # --- 4. output withheld over a word masked earlier -------------------------------------------------------------------
 
 @pytest.mark.parametrize("value, kind, text", [
-    ("gardener", "PERSON", "Ask the gardener first.\nclean: yes\n"),
+    ("gardener", "PERSON", "Ask gardener first.\nclean: yes\n"),  # "the gardener": a common noun (test_false_alarms_162)
     ("gardener", "PERSON", "Two gardeners came.\nclean: yes\n"),
     ("landing.html", "URL", "landing.html exists: yes\nclean: yes\n"),
     ("Maya Ortiz", "PERSON", "Signed by Maya\nOrtiz today\nclean: yes\n"),
