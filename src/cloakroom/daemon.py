@@ -3,7 +3,8 @@
 
 POST /mask     {"text", "session", "mode"?, "ocr"?, "seconds"?, "commits"?} -> {"text", "mode", "masked": [[placeholder, kind, source]], "skipped": [...]}
 POST /restore  {"text", "session"}          -> {"text", "unknown": [placeholders not in the vault]}
-GET  /health                                 -> {"ok": true, "service": "cloakroom", "model": bool}
+POST /look     {"texts", "session"}          -> {"kinds": [...]}: what is in them; nothing is stored
+GET  /health                                 -> {"ok": true, "service": "cloakroom", "version", "build", ..., "model": bool}
 POST /dashboard/code                         -> {"code"}: one-time sign-in code for `cloakroom dashboard`
 GET  /dashboard, /api/summary, /api/values?id=, /api/report?format=csv|json, POST /api/label, /api/rule, /api/learning: the local dashboard (dashboard.py), cookie-gated
 """
@@ -12,11 +13,12 @@ from __future__ import annotations
 import hmac
 import json
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, config, crypto, dashboard, engine, filelog, handoff
+from . import __version__, build, config, crypto, dashboard, engine, filelog, handoff
+from .localserver import LocalServer
 from .vault import Vault
 
 LOCK = Lock()  # one model instance; calls are serialized
@@ -64,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/health":
             return self._send(200, {"ok": True, "service": "cloakroom", "version": __version__,
-                                    "model": engine.model_loaded()})
+                                    **build.at_start(), "model": engine.model_loaded()})
         if url.path == "/dashboard":
             code = parse_qs(url.query).get("code", [""])[0]
             if code and self._local_host() and dashboard.redeem(code):
@@ -122,6 +124,11 @@ class Handler(BaseHTTPRequestHandler):
                         r = engine.mask(req["text"], vault, req.get("mode") or self.server.mode, cfg["allow"],
                                         cfg["always"], bool(req.get("ocr")), files, frozenset(req.get("commits") or ()))
                     return self._send(200, {"text": r.text, "mode": r.mode, "masked": r.masked, "skipped": r.skipped})
+                if self.path == "/look":
+                    cfg = config.load()
+                    with engine.time_limit(None if stop is None else stop - time.monotonic()):
+                        kinds = engine.kinds_in(req["texts"], vault, self.server.mode, cfg["allow"], cfg["always"])
+                    return self._send(200, {"kinds": sorted(kinds)})
                 if self.path == "/restore":
                     text, unknown = vault.restore(req["text"])
                     return self._send(200, {"text": text, "unknown": unknown})
@@ -138,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve():
     crypto.clear_denial()  # a restart asks the Keychain once more
     cfg = config.load()
-    server = ThreadingHTTPServer(("127.0.0.1", cfg["port"]), Handler)
+    server = LocalServer(("127.0.0.1", cfg["port"]), Handler)
     server.mode = cfg["mode"]
     if cfg["mode"] == "full":
         engine.load_model()  # load once at start; raises ModelUnavailable if extras are missing

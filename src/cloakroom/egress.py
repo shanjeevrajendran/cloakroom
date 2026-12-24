@@ -241,6 +241,16 @@ def _plain_page(url: str) -> list[str] | None:
     return ids if all(p in ids or p in _PAGE_WORDS or re.fullmatch(r"[0-9]{1,2}", p) for p in parts) else None
 
 
+def check_parts(tool: str, args) -> list:
+    """What the outgoing check reads: the call as one text and, for a browser_batch, also each step the way that
+    tool's own call is read. A value either reading would stop is stopped, so a batch never sends what the same calls
+    one by one would be stopped for."""
+    batch = args.get("actions") if tool.split("__")[-1] == "browser_batch" and isinstance(args, dict) else None
+    steps = [without_plain_pages(str(a.get("name", "")), a["input"]) for a in batch
+             if isinstance(a, dict) and isinstance(a.get("input"), dict)] if isinstance(batch, list) else []
+    return [without_plain_pages(tool, args)] + steps
+
+
 def without_plain_pages(tool: str, args):
     """args for the outgoing check, with the address a browser tool opens left out when it is a plain page: only its
     UUIDs stay, so one that is a known secret is still seen. Every other field stays as it is."""

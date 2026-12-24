@@ -222,7 +222,9 @@ def test_the_service_does_not_start_a_check_for_a_caller_with_no_time_left(servi
     monkeypatch.setattr(client, "seconds_left", lambda most=None: 5.0)  # the request itself gets through
     real = client.urllib.request.Request
 
-    def no_time(url, data, headers):  # as sent with nothing left on the hook's clock
+    def no_time(url, data=None, headers=(), **more):  # as sent with nothing left on the hook's clock
+        if data is None:  # the look at /health before it
+            return real(url, **more)
         return real(url, json.dumps({**json.loads(data), "seconds": 0.0}).encode(), headers)
     monkeypatch.setattr(client.urllib.request, "Request", no_time)
     with pytest.raises(client.Unavailable, match="longer than the agent waits"):
@@ -249,6 +251,66 @@ def test_without_a_hook_clock_the_first_start_wait_is_what_it_was(monkeypatch):
     finally:
         client.stop_clock()
     assert waited[0] == client.STARTUP_WAIT and waited[1] < 30
+
+
+def test_a_closed_port_is_told_from_one_that_is_taken():
+    """Taken for busy, a closed port would keep the service from ever being started. Windows needs its time to say so."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        assert client._listening(port)  # it never answers, like a service that loads its model
+    assert not client._listening(port)
+
+
+def test_a_full_queue_is_not_a_closed_port():
+    """Windows refuses the call that doesn't fit in the queue, the way it refuses a closed port."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        waiting = [socket.socket() for _ in range(6)]
+        try:
+            for w in waiting:
+                w.setblocking(False)
+                w.connect_ex(s.getsockname())
+            time.sleep(0.1)
+            assert client._listening(s.getsockname()[1])
+        finally:
+            for w in waiting:
+                w.close()
+
+
+ROW = "  TCP    %s    %s    ABHOEREN    812"  # the state is in the language of the computer
+
+
+@pytest.mark.parametrize("row,taken", [
+    (ROW % ("127.0.0.1:4777", "0.0.0.0:0"), True), (ROW % ("0.0.0.0:4777", "0.0.0.0:0"), True),
+    (ROW % ("127.0.0.1:47770", "0.0.0.0:0"), False), (ROW % ("10.0.0.5:4777", "0.0.0.0:0"), False),
+    (ROW % ("127.0.0.1:4777", "127.0.0.1:50001"), False), ("", False), (OSError("no netstat"), False)])
+@pytest.mark.parametrize("answer", [ConnectionRefusedError(), TimeoutError(), ConnectionResetError()])
+def test_windows_own_list_says_whether_the_port_is_taken(row, taken, answer, monkeypatch):
+    """Whatever the connection says. Without the list a start is tried: it can't take a port that is held."""
+    def fail(e):
+        raise e
+    monkeypatch.setattr(client, "WINDOWS", True)
+    monkeypatch.setattr(client.socket, "create_connection", lambda *a: fail(answer))
+    monkeypatch.setattr(client, "_run", lambda *a: fail(row) if isinstance(row, OSError) else f"\nActive Connections\n\n{row}\n")
+    assert client._listening(4777) is taken
+
+
+def test_two_servers_never_share_a_port():
+    """Windows lets a second program take a port that is held, when that program asks for it the way Python's server does."""
+    from cloakroom.localserver import LocalServer
+    with LocalServer(("127.0.0.1", 0), daemon.Handler) as first, pytest.raises(OSError):
+        LocalServer(first.server_address, daemon.Handler).server_close()
+
+
+def test_the_proxy_starts_without_a_name_lookup(monkeypatch):
+    """The service's own start: test_helper_upgrade.py."""
+    from cloakroom import proxy
+    monkeypatch.setattr(socket, "getfqdn", lambda *a: pytest.fail("looked up this computer's name"))
+    with proxy.make_server() as srv:
+        assert srv.server_address[0] == srv.server_name == "127.0.0.1" and srv.server_port == srv.server_address[1]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps its 2 second try, then runs without the lock")

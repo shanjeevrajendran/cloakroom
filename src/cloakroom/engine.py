@@ -16,6 +16,7 @@ from collections import OrderedDict
 os.environ.setdefault("HF_HUB_VERBOSITY", "error")
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # the "Loading weights" bar on every mask / check
 from dataclasses import dataclass, field
+from itertools import accumulate
 
 from . import decode, rules, safe, winlibs
 from .vault import Vault
@@ -486,6 +487,63 @@ KNOWN_KINDS = {"SECRET", "PASSWORD", "CARD", "SSN", "IBAN", "ACCOUNT", "BANK"}
 SEED_KINDS = KNOWN_KINDS | decode.HASH_ONLY
 
 
+# The ids the Claude app gives a session and a tool call, and a background task's id where the app writes it. The model
+# takes them for accounts, names or keys.
+_SESSION_ID = r"_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+_CALL_ID = r"toolu_01[A-Za-z0-9]{22}"
+_TASK_ID = r"(?:[a-z][a-z0-9]{8}|a[0-9a-f]{16})"
+_TASK_PLACE = r"(?:(?<=<task-id>)|(?<=/tasks/))%s(?=</task-id>|\.output\b)"
+_APP_ID = re.compile(rf"(?<![A-Za-z0-9_])(?:local{_SESSION_ID}(?![\w-])|{_CALL_ID}(?!\w))|{_TASK_PLACE % _TASK_ID}")
+_APP_ID_VALUE = re.compile(rf"[^\w]*(?:(?:local)?{_SESSION_ID}|{_CALL_ID})")
+_APP_ID_PART = re.compile(rf"[\W_]*(?:{_TASK_ID}|(?:local_)?[0-9a-f]{{4,12}}(?:-[0-9a-f]{{4,12}})*)-?")
+
+
+# "my account number is", "our customer id": every word is from this list, so no value can be in it
+ACCOUNT_WORDS = re.compile(r"(?i)(?:(?:my|our|your|his|her|their|the|this|that)\s+)?"
+                           r"(?:(?:bank|checking|savings|customer|client|member|account)\s+){0,3}"
+                           r"(?:account|number|no\.?|id)(?:\s+(?:is|was))?:?")
+
+
+def _trimmed(text: str, a: int, b: int) -> int:
+    """Where a finding starts without the ">" or "_" the model took along."""
+    while a < b and not text[a].isalnum():
+        a += 1
+    return a
+
+
+def app_task_id(text: str, a: int, b: int) -> bool:
+    """text[a:b] is a background task's id: where the app writes it, or, with a digit in it, anywhere in a text that
+    has it in such a place too."""
+    a = _trimmed(text, a, b)
+    v = text[a:b]
+    if not re.fullmatch(_TASK_ID, v):
+        return False
+    place = re.compile(_TASK_PLACE % v)
+    return bool(place.match(text, a) or any(c.isdigit() for c in v) and place.search(text))
+
+
+def _app_id_copy(text: str, a: int, b: int) -> bool:
+    """A copy of a value seen before is a task's id, or whole groups of a session id it stands in ("-b6861b517272": the
+    model can cut one short). Digits alone never count: they can be an account number."""
+    if app_task_id(text, a, b):
+        return True
+    a = _trimmed(text, a, b)
+    return (any(c.isalpha() for c in text[a:b]) and not (a and text[a - 1].isalnum()) and not text[b:b + 1].isalnum()
+            and any(m.start() <= a and b <= m.end() for m in _APP_ID.finditer(text, max(0, a - 60), b + 60)))
+
+
+def app_id(value: str, kind: str, text: str) -> bool:
+    """A value taken for private data earlier in the session is an id of the Claude app: by its form, or, for a task's
+    id or a part of a session's (too short to tell alone, so never one held as a key), by where every copy of it
+    stands in this text."""
+    if _APP_ID_VALUE.fullmatch(value):
+        return True
+    if kind in ("SECRET", "PASSWORD") or not _APP_ID_PART.fullmatch(value):
+        return False
+    copies = [m.span() for m in re.finditer(re.escape(value), text)]
+    return bool(copies) and all(_app_id_copy(text, a, b) for a, b in copies)
+
+
 def known_values(vault: Vault | None, always=()) -> dict[str, str]:
     """{value: kind} for the session's known secrets (vault values of the kinds above, not copies derived from one)
     and your exact always-mask values. Never logged."""
@@ -493,12 +551,80 @@ def known_values(vault: Vault | None, always=()) -> dict[str, str]:
     if vault is not None:
         for ph, v in vault.by_placeholder.items():
             kind = ph.split("_")[1]
-            if kind in SEED_KINDS and len(v) >= decode.KNOWN_MIN and ph not in vault.derived:
+            if kind in SEED_KINDS and len(v) >= decode.KNOWN_MIN and ph not in vault.derived \
+                    and not _APP_ID_VALUE.fullmatch(v) and not ACCOUNT_WORDS.fullmatch(v) and not stray_word(vault, ph):
                 out[v] = kind
     for entry, kind in always:
         if not entry.startswith("re:") and len(entry) >= decode.KNOWN_MIN:
             out.setdefault(entry, kind)
     return out
+
+
+def plain_word(value: str) -> bool:
+    """One lowercase word, which a detector can take for a password. A run of 16 letters is what an app password looks
+    like, so no word that long."""
+    return value.isalpha() and value.islower() and len(value) <= 15
+
+
+def _ordinary(value: str) -> bool:
+    return plain_word(value[:1].lower() + value[1:])
+
+
+def stray_word(vault: Vault, ph: str) -> bool:
+    """A remembered key or password that is one ordinary word, lowercase or with a first capital: most likely a word
+    of a sentence taken for one. It is masked where a detector finds it, but looked for in later text only where more
+    is attached to it (attached). One you handed over (cloakroom give) is your decision."""
+    return ph.split("_")[1] in ("SECRET", "PASSWORD") and _ordinary(vault.by_placeholder.get(ph, "")) and ph not in vault.given
+
+
+_BESIDE = r"""[^\s/.,:;"'`()\[\]{}<>]*"""  # what stands directly beside a word, up to a space, a quote or a path's end
+
+
+def attached(text: str, a: int, b: int) -> bool:
+    """A digit, a capital or a symbol stands directly beside the word at text[a:b], so it may be part of a password.
+    Punctuation, Markdown's stars and a hyphenated lowercase word don't count."""
+    sides = re.search(_BESIDE + r"\Z", text[max(0, a - 200):a]).group(), re.match(_BESIDE, text[b:b + 200]).group()
+    left = [re.sub("[-_]", "", s) for s in (sides[0].strip("*—–…“”‘’"), sides[1].strip("!?*—–…“”‘’"))]
+    return not all(not s or s.isalpha() and s.islower() for s in left)
+
+
+def _stray(text: str, vault: Vault) -> list[rules.Finding]:
+    """Remembered ordinary words with more attached to them."""
+    return [rules.Finding(m.start(), m.end(), ph.split("_")[1], "known", keyed=True)
+            for ph, v in vault.by_placeholder.items() if len(v) >= decode.KNOWN_MIN and stray_word(vault, ph)
+            for m in re.finditer(re.escape(v), text) if attached(text, m.start(), m.end())]
+
+
+# module.call( or some_call(argument), and Optional[str]) or its like
+_CODE_SHAPE = re.compile(r"(?:(?:[A-Za-z_]\w*\.){1,3}[A-Za-z_]\w*|[A-Za-z]+(?:_[a-z]+)+)\((?:[rbfu]?|[\w.,=]*\)+:?)|"
+                         r"(?:Optional|Union|List|Dict|Set|Tuple|Sequence|Iterable|Callable|Type|list|dict|set|tuple|type)"
+                         r"\[[\w.,|\[\]]+\]\)*:?")
+
+
+# one name in it: lowercase, with a short number at its end or after a first b (sha256, b64decode), or camelCase in parts of
+# three letters or more. None as long as an app password (16 letters).
+_CODE_NAME = re.compile(r"(?=[^\W\d]{1,15}(?![^\W\d]))(?:[a-z]{2,}|[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})+|[A-Z][a-z]{2,})\d{0,3}|"
+                        r"b\d\d[a-z]{3,12}|\d{1,3}")
+
+
+def code_fragment(vault: Vault, ph: str) -> bool:
+    """A remembered piece of code taken for a key: "re.compile(r", "load_token(path)". Its shape is a call or a type and
+    its names are words. A key in random characters is not, nor one with anything after the call. One you handed over
+    (cloakroom give) is your decision."""
+    v = vault.by_placeholder.get(ph, "")
+    if ph in vault.given or len(v) > 80 or not _CODE_SHAPE.fullmatch(v):
+        return False
+    return all(_CODE_NAME.fullmatch(name) for name in re.findall(r"[^\W_]+", re.sub(r"\([rbfu]$", "", v)))
+
+
+_SENTENCE = re.compile(r"[ \t]+[a-z]+\b(?=[^\n]*\b(?:a|an|and|are|as|at|by|for|from|in|is|it|its|not|of|on|once|or|that|the|then|"
+                       r"this|to|was|when|which|will|with)\b)")
+
+
+def in_sentence(text: str, a: int, b: int) -> bool:
+    """What stands at text[a:b] follows a colon and a sentence goes on after it ("the token: X reads it once"), so it
+    isn't a config line, which ends or has a comment there."""
+    return bool(re.search(r":[ \t]+$", text[max(0, a - 4):a]) and _SENTENCE.match(text, b))
 
 
 def _known(text: str, known: dict) -> list[rules.Finding]:
@@ -522,6 +648,22 @@ def _logged(text: str, files: dict) -> list[rules.Finding]:
     return out
 
 
+# The browser tools a browser_batch step names in its "name" field (Claude in Chrome and the desktop app's own
+# browser). The model reads "name": "computer" as a person, and then the wait's duration beside it as that person's
+# date, so a batch of plain steps was stopped where the same calls one by one went through.
+BROWSER_TOOLS = {"computer", "navigate", "find", "form_input", "get_page_text", "read_page", "javascript_tool",
+                 "read_console_messages", "read_network_requests", "resize_window", "gif_creator", "upload_image",
+                 "file_upload", "tabs_context", "tabs_context_mcp", "tabs_create", "tabs_create_mcp", "tabs_close",
+                 "tabs_close_mcp", "tabs_select"}
+_NAME_FIELD = re.compile(r'"name":[ \t]*"$')
+
+
+def _tool_name(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] is one of the browser tools, as the whole value of a "name" field."""
+    return text[start:end] in BROWSER_TOOLS and text[end:end + 1] == '"' \
+        and bool(_NAME_FIELD.search(text, max(0, start - 12), start))
+
+
 class _Where:
     """What the checks below need to know about the text around a finding."""
 
@@ -536,7 +678,8 @@ class _Where:
         """Where the people in the text are, worked out at the first model date."""
         if self._people is None:
             self._people = [(n.start, n.end) for n in self._found
-                            if n.kind == "PERSON" and not _own_account(n.value(self.text))]
+                            if n.kind == "PERSON" and not _own_account(n.value(self.text))
+                            and not _tool_name(self.text, n.start, n.end)]
         return self._people
 
 
@@ -608,8 +751,36 @@ def _part_of_a_word(f: rules.Finding, w: _Where):
             return safe.reason(w.text[a:b], f.kind, f.keyed)
 
 
-# a browser tool's tab number: "tabId":1893274651, tabId 1893274651, Tab ID: 1893274651, "tabGroupId": ...
-_TAB_ID = re.compile(r"""(?i)(?<![A-Za-z0-9])tab(?:[_ ]?group)?[_ ]?id\\*["']?[ \t]*[:=]?[ \t]*\\*["']?$""")
+# a browser tool's tab number: "tabId":1893274651, tabId 1893274651, Tab ID: 1893274651, "tabGroupId": ...,
+# "selectedTabId":1893274651, and the browser tools' own messages "Closed tab 1893274651." and "Opened in tab ..."
+_TAB_ID = re.compile(r"""(?i)(?:(?<![A-Za-z0-9])|(?<=selected))tab(?:[_ ]?group)?[_ ]?id\\*["']?[ \t]*[:=]?[ \t]*\\*["']?$"""
+                     r"""|(?<![A-Za-z0-9])(?:closed|opened in) tab[ \t]+$""")
+
+
+# "the executor reads", "each planner", "an orchestrator's": a lower-case word the same text uses right after an
+# article or a determiner is a common noun there, not a name ("maria writes", never "the maria").
+_DETERMINER = r"(?i:the|a|an|each|every|any|another|this|that|our|your|their|its)"
+
+
+def common_noun(word: str, text: str) -> bool:
+    """Whether word, one lower-case word of six letters or more, is used in text as a common noun: right after an
+    article or a determiner somewhere in it ("the planner", "each planners"). The model's first reading of a word
+    in an owner's slot ("owner: planner") is a person's name."""
+    w = word.strip()
+    if not re.fullmatch(r"[a-z]{6,}", w):
+        return False
+    stem = w[:-1] if w.endswith("s") else w
+    return bool(re.search(rf"(?<![\w-]){_DETERMINER}\s+{stem}s?(?![\w-])", text))
+
+
+def _browser_tool(f: rules.Finding, w: _Where):
+    if f.kind == "PERSON" and f.source.startswith("model:") and _tool_name(w.text, f.start, f.end):
+        return "a browser tool's name in a browser_batch step"
+
+
+def _common_noun(f: rules.Finding, w: _Where):
+    if f.kind == "PERSON" and f.source.startswith("model:") and common_noun(f.value(w.text), w.text):
+        return "a word the text uses as a common noun (after the, a, each...), not a name"
 
 
 def _tab_number(f: rules.Finding, w: _Where):
@@ -645,8 +816,32 @@ def _public_repo(f: rules.Finding, w: _Where):
             return "public git remote"
 
 
+def _app_id(f: rules.Finding, w: _Where):
+    """A finding on an id of the Claude app or a part of it, whatever kind it was taken for. One that runs on past the
+    id stays."""
+    a = _trimmed(w.text, f.start, f.end)
+    if any(m.start() <= a and f.end <= m.end() for m in _APP_ID.finditer(w.text, max(0, a - 60), f.end + 60)) \
+            or app_task_id(w.text, a, f.end):
+        return "an id of the Claude app (a session, a tool call or a background task)"
+
+
+def _account_words(f: rules.Finding, w: _Where):
+    """The words for an account number, before the number or without one."""
+    if f.kind == "ACCOUNT" and ACCOUNT_WORDS.fullmatch(f.value(w.text)):
+        return "the words for an account number"
+
+
+def _code_call(f: rules.Finding, w: _Where):
+    """What follows a secret-like name in code, NAME = module.call( with a quote or the line's end next: the finding
+    is the call itself. A key inside its quotes is a finding of its own."""
+    if (f.source == "keyed-secret" and w.text[f.end:f.end + 1] in ('"', "'", "\n")
+            and re.fullmatch(r"(?:[A-Za-z_]\w{0,30}\.){1,3}[A-Za-z_]\w{0,30}\([rbfu]?", f.value(w.text))):
+        return "a function call in code"
+
+
 _CONTEXT_CHECKS = (_plain_date, _own_name, _cut_short, _spec_number, _xaml_name, _ui_text, _constant_number, _gpg_id,
-                   _test_card, _part_of_a_word, _tab_number, _commit_hash, _public_repo)
+                   _test_card, _part_of_a_word, _browser_tool, _common_noun, _tab_number, _commit_hash, _public_repo,
+                   _code_call, _app_id, _account_words)
 
 
 def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
@@ -662,7 +857,8 @@ def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
 
 
 def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False,
-           known: dict | None = None, files: dict | None = None, commits=()) -> tuple[list[rules.Finding], list[tuple]]:
+           known: dict | None = None, files: dict | None = None, commits=(),
+           stray=()) -> tuple[list[rules.Finding], list[tuple]]:
     """Findings to mask, and findings skipped as safe (with the reason). ocr: the text came from OCR.
     known: {value: kind} of secrets already seen, matched plain and encoded (known_values).
     files: {value: kind} from the file log, matched plain. commits: short hashes git confirmed as commits."""
@@ -676,10 +872,13 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     keep, skipped = [], []
     where = _Where(text, found, commits)
     rule_verdict: dict = {}  # (start, end) -> (rule kind, skip reason or None); rules come before the model in found
-    for f in _logged(text, files or {}) + found + _always(text, always) + _known(text, known or {}):
+    for f in _logged(text, files or {}) + found + _always(text, always) + _known(text, known or {}) + list(stray):
         if _covered(own, own_starts, f.start, f.end):
             continue
         if f.source in ("your-rule", "file-log") or f.source.startswith("known"):  # no safe-value judgement
+            if f.source == "known" and f.kind not in ("SECRET", "PASSWORD") and _app_id_copy(text, f.start, f.end):
+                skipped.append((f.kind, f.source, "an id of the Claude app"))
+                continue
             keep.append(f)
             continue
         if f.source.startswith("model:") and (f.start, f.end) in rule_verdict:
@@ -697,8 +896,24 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     if ocr:
         keep += [rules.Finding(m.start(), m.end(), "ACCOUNT", "ocr-digits") for m in OCR_DIGITS.finditer(text)
                  if not _covered(own, own_starts, m.start(), m.end())]
-    keep = _unmerge_runs(text, keep)
-    return _merge(keep + _repeats(text, keep)), skipped
+    keep = _unmerge_runs(text, _drop_inner_words(text, keep))
+    spread = [f for f in keep if f.source == "your-rule" or f.kind not in ("SECRET", "PASSWORD") or not _ordinary(f.value(text))
+              or f.source != "known" and not in_sentence(text, f.start, f.end)]
+    return _merge(keep + _repeats(text, spread)), skipped
+
+
+def _drop_inner_words(text: str, keep: list[rules.Finding]) -> list[rules.Finding]:
+    """An ordinary word seen before must not win over the longer finding it is a part of ("preferences!2024"): the rest
+    of that password would stay readable."""
+    if not any(f.source == "known" for f in keep):
+        return keep
+    others = sorted((f.start, f.end) for f in keep if f.source != "known")
+    ends = list(accumulate((b for _, b in others), max))  # the furthest end of any finding up to this one
+
+    def inner(f):
+        before, here = bisect_left(others, (f.start,)), bisect_left(others, (f.start + 1,))
+        return before and ends[before - 1] >= f.end or here and ends[here - 1] > f.end
+    return [f for f in keep if not (f.source == "known" and plain_word(f.value(text)) and inner(f))]
 
 
 def _unmerge_runs(text: str, keep: list[rules.Finding]) -> list[rules.Finding]:
@@ -798,10 +1013,17 @@ def _repeats_one_pass(text: str, wanted: list[tuple[str, str]]) -> list[rules.Fi
     return out
 
 
+def kinds_in(texts, vault: Vault | None, mode: str = "full", allow=(), always=()) -> set[str]:
+    """The kinds of data found in any of the texts, each read alone. Nothing is stored."""
+    known = known_values(vault, always)
+    return {f.kind for t in texts for f in detect(t, mode, allow, always, known=known)[0]}
+
+
 def mask(text: str, vault: Vault | None = None, mode: str = "full", allow=(), always=(), ocr: bool = False,
          files: dict | None = None, commits=()) -> Result:
     vault = vault if vault is not None else Vault()
-    findings, skipped = detect(text, mode, allow, always, ocr, known_values(vault, always), files, commits)
+    findings, skipped = detect(text, mode, allow, always, ocr, known_values(vault, always), files, commits,
+                               _stray(text, vault))
     out, last, masked = [], 0, []
     with vault.batch():  # one write of the session file for all of them (it was one per new value)
         for f in findings:

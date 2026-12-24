@@ -181,8 +181,7 @@ def run(check: bool = False) -> int:
     from . import client, config
     h, ver = client.health(config.load()["port"]) or {}, new.split()[-1] if new else None
     if h.get("service") == "cloakroom" and ver and h.get("version") != ver:
-        print(f"Cloakroom's background helper is still running version {h.get('version')}. It switches to the new "
-              "version when it restarts: restart your computer, or quit the program named 'cloakroom serve' (it "
-              "starts again by itself when needed).")
+        print(f"Cloakroom's background helper is still running version {h.get('version')}. The next check "
+              "replaces it with the new version by itself.")
     print(CLAUDE_NOTE)
     return rc

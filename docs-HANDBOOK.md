@@ -80,21 +80,26 @@ Nothing changes in how you work. What you'll notice:
 - **Short notices.** A line like `cloakroom: masked 2 PERSON, 1 EMAIL in Read output` tells you something was
   swapped. The first tool call of a session can wait a few seconds while the model loads.
 - **Blocked prompts.** If a prompt holds a key, an email, a phone, a card or an ID number, it is blocked (prompts
-  can't be rewritten) with a message saying what it found. Names alone and plain dates go through. To get past a
-  block: put the data in a file and point Claude at it (best: it gets masked), or start the prompt with `cr!` to
-  send it as it is, or type `cr: pause 10m` to pause prompt checks (`cr: resume` ends it). Files and command
+  can't be rewritten). The message says what was found and where, lists what you can type, and ends with a safe copy
+  to send instead. Names alone, plain dates and one plain lowercase word go through. To get past a
+  block: send the safe copy, or put the data in a file and point Claude at it (both keep it masked), or start the prompt
+  with `cr!` to send it as it is, or type `cr: pause 10m` to pause prompt checks (`cr: resume` ends it). Files and command
   output stay masked throughout, and Claude can't use these commands or change Cloakroom's settings.
 - **Edit.** Claude Code checks an edit's "find" text before Cloakroom sees it, so an edit whose find text holds a
   placeholder fails once. Claude is told to anchor on nearby text or rewrite the file, and usually recovers by
   itself.
 - **Encoded dumps.** Output from `base64`, `xxd`, `od` and similar is decoded and checked; if it hides a value,
-  the whole output is withheld.
-
+  the whole output is withheld. For a file Claude read directly, smaller parts come through where nothing is hidden;
+  if the rest matters, open the file yourself.
+- **Pages.** When all Cloakroom found in a call is the web address of the page it opens, it asks you and names the site.
+  Say yes in the approval prompt, or type `cr: allow` where no question shows. An address that holds a key, a number or
+  personal data is refused.
 - **Holds only you can lift.** Claude can't approve its own held call or switch Cloakroom off: `cloakroom allow`,
   `allow-host` and `uninstall` refuse to run in its shell, and removing Cloakroom is held. A hook or MCP server Claude
   writes into its config waits until you type `cr: allow`; the message names the file, the line and the command. Run
   those commands in your own terminal (on Windows: PowerShell, cmd or Windows Terminal; Git Bash's own window is
-  refused; or type `cr: allow` in the chat).
+  refused; or type `cr: allow` in the chat). A command that only mentions Cloakroom's folder goes through on macOS and
+  Linux; one that could change it is refused.
 - **Dashboard.** `cloakroom dashboard` opens your alerts in the browser (127.0.0.1 only). Label them correct,
   false alarm or missed; see section 6.
 
@@ -180,6 +185,8 @@ are stored encrypted in `~/.cloakroom/rules.bin`; the `allow` list above stays y
 - **`model: FAIL`.** Install the extra it names, or switch to rules mode.
 - **Windows, PyTorch won't load.** Install the Microsoft Visual C++ Redistributable
   (https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- **Right after an upgrade.** The first check replaces the background service with the new version, so it can take a
+  few seconds longer. If the message says an older Cloakroom service could not be replaced, quit the program it names.
 - **Too much gets masked.** Mark it a false alarm on the dashboard, or run `cloakroom explain` on the file to see
   which rule fired and add an `allow` entry.
 - **A prompt keeps getting blocked.** Start it with `cr!`, or type `cr: pause 10m`. See section 4.

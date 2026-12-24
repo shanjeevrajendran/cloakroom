@@ -28,10 +28,11 @@ import sys
 import threading
 import time
 import zlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 from . import agents, client, config, egress, events, handoff
+from .localserver import LocalServer
 
 SESSION = handoff.PROXY_SESSION
 UPSTREAMS = {"/anthropic": "https://api.anthropic.com", "/openai": "https://api.openai.com",
@@ -375,9 +376,9 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_request
 
 
-def make_server(port: int = 0) -> ThreadingHTTPServer:
+def make_server(port: int = 0) -> LocalServer:
     """Bound to 127.0.0.1 only, the literal address (not "localhost", which can mean ::1)."""
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = LocalServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     return server
 

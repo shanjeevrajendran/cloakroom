@@ -109,8 +109,8 @@ def test_session_start_gives_the_guide(cur):
 def test_prompt_with_a_key_is_stopped_with_continue_false(cur):
     out = cur("prompt", "beforeSubmitPrompt", {"prompt": f"deploy with {KEY}"})
     assert out["continue"] is False and KEY not in json.dumps(out)
-    assert out["user_message"].startswith("Cloakroom stopped this message: it holds private data (SECRET x1)")
-    assert "Send this instead:\ndeploy with PII_SECRET_1_" in out["user_message"]
+    assert out["user_message"].startswith("Cloakroom stopped this message, so it wasn't sent.\nFound: 1 key or password, in your own words.")
+    assert "not the real values:\ndeploy with PII_SECRET_1_" in out["user_message"]
 
 
 def test_clean_prompt_passes(cur):
@@ -216,7 +216,7 @@ def test_shell_is_wrapped_and_the_record_has_no_real_value(cur, ws):
     assert out["permission"] == "allow" and EMAIL not in json.dumps(out)
     new = out["updated_input"]
     assert new["cwd"] == "" and new["timeout"] == 30000
-    assert re.fullmatch(rf"env CLOAKROOM_HOME=\S+ {PROGRAM} cursor-run \S{{16}} 'grep {ph} notes.txt'", new["command"])
+    assert re.fullmatch(rf"env CLOAKROOM_HOME=\S+ CLOAKROOM_PORT=1 {PROGRAM} cursor-run \S{{16}} 'grep {ph} notes.txt'", new["command"])
     records = list((config.HOME / "cursor-run").glob("*.json"))
     assert len(records) == 1 and EMAIL not in records[0].read_text()
     rec = json.loads(records[0].read_text())

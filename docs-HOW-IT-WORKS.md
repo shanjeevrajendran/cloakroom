@@ -43,7 +43,7 @@ browser. OCR reads text out of pictures.
   placeholder in a new one. An entry stays while the file has the same hash or the position still holds the same
   value; a deleted or changed file drops it, checked on every read and every new entry.
 - **Encoded dumps:** `od`, `xxd`, `base64` and spaced-out output are turned back into text and checked; a hit
-  withholds the output (it isn't passed on).
+  withholds the output (it isn't passed on). A remembered piece of code (`re.compile(r`) isn't looked for here.
 - **Encoded secrets:** each secret already in the session vault (keys, passwords, card, account and ID numbers) and
   each exact always-mask value is also looked for in its encoded forms: base64 (standard and URL-safe, with or
   without padding, also inside a longer encoded string such as `user:secret`), URL-encoded and JSON-escaped. These
@@ -68,9 +68,14 @@ browser. OCR reads text out of pictures.
   (`Authorization:`, `X-Api-Key:`, `token=`). If it does and it holds a known secret (plain or encoded), a key the
   rules recognise, or a literal token of 16+ characters in such a header, the command is denied. The reason names
   the placeholder or the rule, never the value. A variable (`$TOKEN`) or a placeholder passes as before.
-  To send it anyway, type `cr: allow` as your prompt (Claude never sees it), then ask Claude to run the same command
-  again: it passes once, within 10 minutes. A changed command is held again. Only a keyed hash of the held command
+  Claude Code asks you in its own approval prompt, with what is held and where (in the default, accept edits, plan
+  and auto modes). Everywhere else the command is stopped until you type `cr: allow`, however much later that is: it
+  releases the last command held in that session, which then passes once, within 10 minutes of that. A changed command is held
+  again. Only a keyed hash of the held command
   is stored (`~/.cloakroom/held.json`).
+- **Pages:** a call that opens a page (WebFetch, or a browser tool) and in which only the web address was found is held
+  the same way. The question names the site. The address is read again in pieces first: a key, a number or personal data
+  in it, or anywhere else in the call, is refused.
 - **Money-movement hold:** before any tool call runs, Cloakroom checks whether it would move money: a shell command
   that writes (`-X POST`/`PUT`/`PATCH`, `-d`, `--json`, `-F`, PowerShell `-Method Post` or `-Body`) to a listed
   payment endpoint (Stripe payouts, transfers, charges, payment intents and refunds; Plaid transfer and payment
@@ -91,7 +96,7 @@ browser. OCR reads text out of pictures.
 - **Commit and push check:** before Claude runs `git commit` or `git push`, Cloakroom reads what would be committed
   (with `-a`, paths or a `git add` in the same command: the working tree too) or the commits no remote has yet. A
   key or password there holds the command like the sending-data hold: one line names the file and the placeholder or
-  kind. Type `cr: allow`, then ask Claude to run the same command again, and it passes once. Sample keys and
+  kind. Your yes in the approval prompt, or `cr: allow`, lets it pass once, for the keys it was held for. Sample keys and
   `allow_secret_paths` pass. A git error, a very large change or a slow check lets the command run.
 - **Network one-liners:** `python -c`, `node -e`, `ruby -e`, `perl -e`, `php -r`, `deno eval` and `bash -c` count
   as network commands when their code can open a connection. Real values aren't restored into them, and a known
@@ -108,6 +113,9 @@ browser. OCR reads text out of pictures.
   you type `cr: allow`. The message names the file, the line and the command. Edits that add no command, and reading
   config, go through. The agent runs as you, so this reads the command's text: the wall against a name built at run
   time is the agent's own sandbox.
+- **Cloakroom's own folder:** Claude can't write in `~/.cloakroom`. A shell command that names it is read word by word and
+  goes through only when every program in it is one Cloakroom knows and it only reads, or writes somewhere else. What
+  can't be read for certain is refused.
 - **Activity log:** each line of the event log carries a fingerprint (hash) of the line before it, so an edited
   line shows up. One file per month, kept `"log_months"` months (default 12). `cloakroom report [--since DATE] [--format csv|json]` gives counts per day and
   session by data kind and action, with no values (the dashboard's Export button gives the same CSV).

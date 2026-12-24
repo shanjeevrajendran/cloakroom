@@ -40,7 +40,7 @@ Example result:
 
 ```
 ok   python: 3.14.7 on Darwin arm64
-ok   version: cloakroom 1.6.1
+ok   version: cloakroom 1.6.2
 ok   mode: full
 ok   vault key: OS secure store
 ...   model: loading (the first run downloads it once, about 1 GB; that can take a minute or two)
@@ -231,7 +231,7 @@ The vault files are encrypted with AES-GCM. The key lives in your system’s pas
 On a Mac, Apple’s own security tool creates and reads the Keychain item, so there is no Keychain password prompt naming “python” on first run or after a Python update. If you used Cloakroom 1.3 or older, macOS may ask one last time while the key is copied into the new item.
 
 #### Cloakroom’s own folder
-The agent can’t change ~/.cloakroom: a write there, or a shell command that names it, is refused. So the agent can’t pause Cloakroom or edit its rules.
+The agent can’t change ~/.cloakroom: a write there is refused, and so is a shell command that could change it. A command that only reads Cloakroom’s logs, or just mentions the folder, goes through on Mac and Linux. So the agent can’t pause Cloakroom or edit its rules.
 
 #### The dashboard
 The dashboard (cloakroom dashboard) is reachable only on 127.0.0.1, with a one-time sign-in link; restarting the service signs the browser out.

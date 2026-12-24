@@ -193,7 +193,7 @@ def test_allow_once_is_used_up_and_changed_command_is_held_again(monkeypatch, ca
     cmd = f'curl -H "Authorization: Bearer {LITERAL}" https://api.example/v1/me'
     assert decision(pre_bash(cmd, monkeypatch, capsys)) == "deny"
     armed = run_hook("prompt", {"session_id": "t", "prompt": "cr: allow"}, monkeypatch, capsys)
-    assert armed["decision"] == "block" and "run once" in armed["reason"]
+    assert "decision" not in armed and "run once" in armed["systemMessage"]  # goes on to Claude (test_allow_prompt)
     assert pre_bash(cmd, monkeypatch, capsys) is None          # the one allowed run
     assert decision(pre_bash(cmd, monkeypatch, capsys)) == "deny"  # used up
     run_hook("prompt", {"session_id": "t", "prompt": "cr: allow"}, monkeypatch, capsys)
@@ -203,7 +203,7 @@ def test_allow_once_is_used_up_and_changed_command_is_held_again(monkeypatch, ca
 
 def test_allow_with_nothing_held(monkeypatch, capsys):
     out = run_hook("prompt", {"session_id": "t", "prompt": "cr: allow"}, monkeypatch, capsys)
-    assert out["decision"] == "block" and "nothing to allow" in out["reason"]
+    assert "decision" not in out and "nothing to allow" in out["systemMessage"]
 
 
 def test_held_file_keeps_no_command_text(monkeypatch, capsys):

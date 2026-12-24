@@ -13,7 +13,7 @@ import sys
 import time
 
 from . import config, engine, shell
-from .hookcall import FOUND, HOLD_MINUTES, hold, skip, summary
+from .hookcall import ALLOW_HOW, FOUND, hold, skip, summary
 from .vault import Vault
 
 NEW_FILE_MAX = 4 * 512 * 1024  # a new file larger than this is not read (4 x hook.PRIME_MAX_BYTES)
@@ -190,10 +190,10 @@ def _push_logs(args: list[str]) -> list[list[str]]:
     return [["log", "-p", "--format=", *srcs, "--not", "--remotes"]]
 
 
-def _added_lines(diff: str) -> dict[str, list[str]]:
-    """{file: added lines} from git diff or git log -p output."""
-    out: dict[str, list[str]] = {}
-    current, header = "", False
+def _added_lines(diff: str) -> dict[str, list[tuple[int, str]]]:
+    """{file: (line number, added line)} from git diff or git log -p output."""
+    out: dict[str, list[tuple[int, str]]] = {}
+    current, header, n = "", False, 0
     for line in diff.splitlines():
         if line.startswith("diff --git "):
             header, current = True, ""
@@ -202,11 +202,14 @@ def _added_lines(diff: str) -> dict[str, list[str]]:
             if line.startswith("+++ "):
                 p = line[4:].strip().strip('"')
                 current = p[2:] if p.startswith("b/") else ("" if p == "/dev/null" else p)
-            elif line.startswith("@@"):
-                header = False
-            continue
-        if current and line.startswith("+"):
-            out.setdefault(current, []).append(line[1:])
+            if not line.startswith("@@"):
+                continue
+            header = False
+        if line.startswith("@@"):  # -U0: the added lines follow in one run from this number
+            n = int(re.search(r"\+(\d+)|$", line).group(1) or 0)
+        elif current and line.startswith("+"):
+            out.setdefault(current, []).append((n, line[1:]))
+            n += 1
     return out
 
 
@@ -230,12 +233,12 @@ def _git_out(repo: str, deadline: float, *argv) -> str:
     return r.stdout.decode("utf-8", "replace")
 
 
-def _added_files(repo: str, argvs: list[list[str]], deadline: float) -> dict[str, list[str]]:
-    """{file: the lines git would add to it} for the git commands in argvs (_commit_diffs, _push_logs): the added
+def _added_files(repo: str, argvs: list[list[str]], deadline: float) -> dict[str, list[tuple[int, str]]]:
+    """{file: (line number, line) for each line git would add to it} for the git commands in argvs (_commit_diffs, _push_logs): the added
     lines of each diff or log, and the whole of each new file a git add brings in. A new file larger than
     NEW_FILE_MAX is left out, and a "too-large" skip is noted. Running out of time raises TimeoutError; a git error
     raises."""
-    files: dict[str, list[str]] = {}
+    files: dict[str, list[tuple[int, str]]] = {}
     root = ""
     for argv in argvs:
         specs = argv[3:] if argv[:3] == ["diff", "HEAD", "--"] else argv[1:] if argv[0] == "untracked" else None
@@ -257,7 +260,7 @@ def _added_files(repo: str, argvs: list[list[str]], deadline: float) -> dict[str
                           size=os.path.getsize(path), limit=NEW_FILE_MAX)
                     continue
                 with open(path, encoding="utf-8", errors="replace") as f:
-                    files.setdefault(name, []).extend(f.read().splitlines())
+                    files.setdefault(name, []).extend(enumerate(f.read().splitlines(), 1))
             continue
         if argv[:2] == ["diff", "HEAD"]:
             try:
@@ -273,8 +276,8 @@ def _added_files(repo: str, argvs: list[list[str]], deadline: float) -> dict[str
 
 
 def git_added(repo: str, argvs: list[list[str]], vault: Vault | None, cfg: dict,
-              deadline: float, check: str = "git commit") -> list[tuple[str, str, str]] | None:
-    """(file, placeholder or "", kind) for each key or password the added lines carry (the rules, your always-mask
+              deadline: float, check: str = "git commit") -> list[tuple[str, str, str, int, str]] | None:
+    """(file, placeholder or "", kind, line number, value) for each key or password the added lines carry (the rules, your always-mask
     entries and the session's known secrets). argvs: git commands (_commit_diffs, _push_logs). None when the change
     set is too large to scan (fail open, a "too-large" skip is noted for check); running out of time raises
     TimeoutError and a git error raises. Also the git hook's check (githook.py)."""
@@ -283,7 +286,7 @@ def git_added(repo: str, argvs: list[list[str]], vault: Vault | None, cfg: dict,
     always = [(e, k) for e, k in cfg["always"] if k in COMMIT_KINDS]
     globs = cfg.get("allow_secret_paths") or []
     files = _added_files(repo, argvs, deadline)
-    size = sum(len(x) for lines in files.values() for x in lines)
+    size = sum(len(x) for lines in files.values() for _, x in lines)
     if size > GIT_MAX_TEXT:
         skip("too-large", check, size=size, limit=GIT_MAX_TEXT)
         return None
@@ -293,11 +296,12 @@ def git_added(repo: str, argvs: list[list[str]], vault: Vault | None, cfg: dict,
             raise TimeoutError
         if any(fnmatch(name, g) or fnmatch(os.path.basename(name), g) for g in globs):
             continue
-        text = "\n".join(lines)
+        text = "\n".join(x for _, x in lines)
         hits, _ = engine.detect(text, "rules", cfg["allow"], always, known=known)
         for f in hits:
             if f.kind in COMMIT_KINDS:
-                found.append((name, vault.by_value.get(f.value(text), "") if vault else "", f.kind))
+                value, (n, _) = f.value(text), lines[text.count("\n", 0, f.start)]
+                found.append((name, vault.by_value.get(value, "") if vault else "", f.kind, n, value))
     return found
 
 
@@ -330,11 +334,12 @@ def _git_hold(command: str, cwd: str, vault: Vault, powershell: bool) -> dict | 
         return None
     if not found:
         return None
-    FOUND.extend((ph, k) for _, ph, k in found)
-    pairs = list(dict.fromkeys(f"{ph or 'a ' + k} in {name}" for name, ph, k in found))
+    FOUND.extend((ph, k) for _, ph, k, *_ in found)
+    pairs = list(dict.fromkeys(f"{ph or 'a ' + k} in {name} line {n}" for name, ph, k, n, _ in found))
     what = "; ".join(pairs[:3]) + (f" (and {len(pairs) - 3} more)" if len(pairs) > 3 else "")
-    return hold(command, f"Cloakroom held this git {verb}: {what}. A pushed secret can't be called back. Move the "
-                          f"value to .env (git-ignored) and unstage it, or, to {verb} anyway, type cr: allow, then ask "
-                          f"Claude to run the same command again: it passes once, within {HOLD_MINUTES} min. Claude: "
+    key = "\0".join([command, *sorted({value for *_, value in found})])  # your yes covers these values, not later ones
+    return hold(key, f"Cloakroom held this git {verb}: {what}. A pushed secret can't be called back. Move the "
+                          f"value to .env (git-ignored) and unstage it, or, to {verb} anyway, "
+                          f"{ALLOW_HOW.format(agent='Claude', what='command')} Claude: "
                           "don't change or re-encode the value to get past this; ask the user.",
-                 f"git {verb}: would hold ({summary([k for _, _, k in found])})")
+                 f"git {verb}: would hold ({summary([k for _, _, k, *_ in found])})")
