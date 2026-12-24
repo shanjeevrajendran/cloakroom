@@ -120,15 +120,17 @@ text than secret-only scanners. Method and raw numbers: [bench/RESULTS.md](bench
 
 ## Recent releases
 
+- **1.6.2**: a held call asks you in Claude Code's own approval prompt, and `cr: allow` works however old the hold is.
+  A page stopped only for its web address can be opened with your OK. A stopped prompt says in plain words what was
+  found and gives you a safe copy to send. Fewer false alarms from ordinary words, pieces of code and the Claude app's
+  own notes. The catch, for a password that is one ordinary word or looks like code, is in the
+  [changelog](CHANGELOG.md).
 - **1.6.1**: fewer false alarms in everyday Claude Code work: a browser tab's number stays a number, short commit
   hashes and public git remote addresses stay readable, plain pages on a few well-known sites open, and an ordinary
   word the model once mistook for a name no longer gets later output withheld. What was caught before is still caught.
 - **1.6.0**: Claude Code with the plugin shows a small panel beside the chat: whether Cloakroom is on, what it masked or
   stopped in this session, and a button to pause prompt checks. Without the plugin, `cloakroom install claude` adds the
   checks to Claude Code's own settings (`cloakroom uninstall claude` takes them out; `cloakroom doctor` shows which).
-- **1.5.0**: the model now reads long, dense output (a log, a CSV, a hex dump) to its end; before, a name near the
-  end of each stretch could pass unmasked. Large files are checked much faster, and a check that would take longer
-  than the agent waits ends with the output withheld.
 
 All releases: [cloakroom.sh/releases](https://cloakroom.sh/releases) · [CHANGELOG.md](CHANGELOG.md).
 

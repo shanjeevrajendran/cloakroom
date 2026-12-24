@@ -89,13 +89,17 @@ Nothing changes in how you work. What you'll notice:
   placeholder fails once. Claude is told to anchor on nearby text or rewrite the file, and usually recovers by
   itself.
 - **Encoded dumps.** Output from `base64`, `xxd`, `od` and similar is decoded and checked; if it hides a value,
-  the whole output is withheld.
-
+  the whole output is withheld. For a file Claude read directly, smaller parts come through where nothing is hidden;
+  if the rest matters, open the file yourself.
+- **Pages.** When all Cloakroom found in a call is the web address of the page it opens, it asks you and names the site.
+  Say yes in the approval prompt, or type `cr: allow` where no question shows. An address that holds a key, a number or
+  personal data is refused.
 - **Holds only you can lift.** Claude can't approve its own held call or switch Cloakroom off: `cloakroom allow`,
   `allow-host` and `uninstall` refuse to run in its shell, and removing Cloakroom is held. A hook or MCP server Claude
   writes into its config waits until you type `cr: allow`; the message names the file, the line and the command. Run
   those commands in your own terminal (on Windows: PowerShell, cmd or Windows Terminal; Git Bash's own window is
-  refused; or type `cr: allow` in the chat).
+  refused; or type `cr: allow` in the chat). A command that only mentions Cloakroom's folder goes through on macOS and
+  Linux; one that could change it is refused.
 - **Dashboard.** `cloakroom dashboard` opens your alerts in the browser (127.0.0.1 only). Label them correct,
   false alarm or missed; see section 6.
 
@@ -181,6 +185,8 @@ are stored encrypted in `~/.cloakroom/rules.bin`; the `allow` list above stays y
 - **`model: FAIL`.** Install the extra it names, or switch to rules mode.
 - **Windows, PyTorch won't load.** Install the Microsoft Visual C++ Redistributable
   (https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- **Right after an upgrade.** The first check replaces the background service with the new version, so it can take a
+  few seconds longer. If the message says an older Cloakroom service could not be replaced, quit the program it names.
 - **Too much gets masked.** Mark it a false alarm on the dashboard, or run `cloakroom explain` on the file to see
   which rule fired and add an `allow` entry.
 - **A prompt keeps getting blocked.** Start it with `cr!`, or type `cr: pause 10m`. See section 4.

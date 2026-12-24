@@ -49,13 +49,25 @@ Cloakroom can't check, the action is blocked rather than let through.
   does both; the fail-closed wrapper needs `python3` to rebuild the shape.
 - Encoded output: `od`, `xxd`, `base64`, spaced-out and truncated dumps are turned back into text and checked against the
   session's known values (10-character fragments) and the detectors; any hit withholds the whole output. A plain copy of a name, address or
-  link masked earlier in the session is masked, not withheld. Files a
+  link masked earlier in the session is masked, not withheld. A remembered value shaped like a call or a type made of
+  plain words (`re.compile(r`, `Optional[str]`) is not looked for in these forms, because parts of it stand in most
+  source files. So **a real password shaped like that, such as `my_dog(rex)`, gets through when it is spaced out, cut
+  short or encoded in an output.** Files a
   Bash command names are scanned first (up to 512 KB). Arbitrary transformations (ROT13, custom ciphers, values
   computed piece by piece) are out of scope: Cloakroom stops accidental leaks, not a model determined to leak.
+- One ordinary word taken for a key or password (`token: preferences`) is masked where a detector finds it, but not
+  looked for in later text, unless a digit, a capital or a symbol is attached to it. So **a real password that is one
+  ordinary word can be readable later in the session.** Put it on your always-mask list, or hand it over with
+  `cloakroom give`, and it is masked everywhere.
 - Short commit hashes stay readable only in the output of a command that runs git, and only when git finds that commit
   in the folder the command names (`cd`, `git -C`). With the folder in a variable, or over SSH, some are still masked.
 - A browser tool may open a plain page (`https://claude.ai/settings`) on a short list of sites. The model still stops
   many ordinary addresses with an id, a project or a search in them: it can't tell them from one that carries your data.
+  When the address is all it found, you are asked, and `cr: allow` opens the page where no question shows. A long id
+  read as an account number or a key is still refused, with no way to allow it: open that page yourself.
+- After an upgrade the first check replaces the background service, so it can take as long as a cold start. Cloakroom
+  stops only a process it can prove is its own service. If it can't, checks fail closed and the message names the
+  program to quit.
 - An email address needs a dotted domain (from 1.2.0): an address on a host without a dot, like `jane@intranet`, isn't
   masked, and nor is a name written next to it. This keeps the plugin ids Codex lists in its own instructions
   (`Acme Orbit (acme-orbit@curated-remote)`) from being masked as people and addresses.
@@ -87,9 +99,12 @@ Cloakroom can't check, the action is blocked rather than let through.
   `ocr_timeout` on its own. A `resource_link` (a URI with no pixels in the result) is left as it is.
   `"allow_images": true` passes MCP images unchanged, with a warning.
 - Claude Code auto-approves read-only commands such as `od`, so permissions alone can't stop a dump.
-- Claude's own tool calls can't change `~/.cloakroom` (writes there, or shell commands naming it, are denied), so
-  it can't pause Cloakroom or edit its rules. A side effect: Claude can't read Cloakroom's logs with shell commands
-  in a protected project either.
+- Claude's own tool calls can't change `~/.cloakroom`, so it can't pause Cloakroom or edit its rules. Writes there are
+  denied, and so is a shell command that names the folder, unless Cloakroom can read the whole command and knows it only
+  reads, or writes somewhere else. Shell commands can read the logs, `config.json` and `pause.json` there; the token,
+  the keys, held calls and sessions stay refused. A side effect: a harmless command that names the folder is still
+  refused when it uses a variable, `$(...)`, a script or a program Cloakroom doesn't know. Claude can put such text in a
+  document with its Edit or Write tool. On Windows every shell command that names the folder is refused.
 - An agent can't approve its own held call or switch Cloakroom off: its shell commands that run `cloakroom allow`,
   `allow-host` or `uninstall` (in any spelling, in a script it runs, or under a fake terminal like `script`) are
   denied, and those commands refuse to run without a terminal or inside an agent's shell (Claude Code, Codex's

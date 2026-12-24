@@ -108,7 +108,7 @@
       <p>The vault files are encrypted with AES-GCM. The key lives in your system’s password store (macOS Keychain, Windows Credential Manager, Linux Secret Service), or in <code>CLOAKROOM_VAULT_KEY</code>. When there is no password store, it goes in a key file only you can read (permissions 0600), and <code>cloakroom doctor</code> warns you.</p>
       <p>On a Mac, Apple’s own <code>security</code> tool creates and reads the Keychain item, so there is no Keychain password prompt naming “python” on first run or after a Python update. If you used Cloakroom 1.3 or older, macOS may ask one last time while the key is copied into the new item.</p></div>
       <div><h3>Cloakroom’s own folder</h3>
-      <p>The agent can’t change <code>~/.cloakroom</code>: a write there, or a shell command that names it, is refused. So the agent can’t pause Cloakroom or edit its rules.</p></div>
+      <p>The agent can’t change <code>~/.cloakroom</code>: a write there is refused, and so is a shell command that could change it. A command that only reads Cloakroom’s logs, or just mentions the folder, goes through on Mac and Linux. So the agent can’t pause Cloakroom or edit its rules.</p></div>
       <div><h3>The dashboard</h3>
       <p>The dashboard (<code>cloakroom dashboard</code>) is reachable only on 127.0.0.1, with a one-time sign-in link; restarting the service signs the browser out.</p></div>
       <div><h3>Claude Code’s own records</h3>

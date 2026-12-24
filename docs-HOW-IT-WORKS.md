@@ -43,7 +43,7 @@ browser. OCR reads text out of pictures.
   placeholder in a new one. An entry stays while the file has the same hash or the position still holds the same
   value; a deleted or changed file drops it, checked on every read and every new entry.
 - **Encoded dumps:** `od`, `xxd`, `base64` and spaced-out output are turned back into text and checked; a hit
-  withholds the output (it isn't passed on).
+  withholds the output (it isn't passed on). A remembered piece of code (`re.compile(r`) isn't looked for here.
 - **Encoded secrets:** each secret already in the session vault (keys, passwords, card, account and ID numbers) and
   each exact always-mask value is also looked for in its encoded forms: base64 (standard and URL-safe, with or
   without padding, also inside a longer encoded string such as `user:secret`), URL-encoded and JSON-escaped. These
@@ -73,6 +73,9 @@ browser. OCR reads text out of pictures.
   releases the last command held in that session, which then passes once, within 10 minutes of that. A changed command is held
   again. Only a keyed hash of the held command
   is stored (`~/.cloakroom/held.json`).
+- **Pages:** a call that opens a page (WebFetch, or a browser tool) and in which only the web address was found is held
+  the same way. The question names the site. The address is read again in pieces first: a key, a number or personal data
+  in it, or anywhere else in the call, is refused.
 - **Money-movement hold:** before any tool call runs, Cloakroom checks whether it would move money: a shell command
   that writes (`-X POST`/`PUT`/`PATCH`, `-d`, `--json`, `-F`, PowerShell `-Method Post` or `-Body`) to a listed
   payment endpoint (Stripe payouts, transfers, charges, payment intents and refunds; Plaid transfer and payment
@@ -110,6 +113,9 @@ browser. OCR reads text out of pictures.
   you type `cr: allow`. The message names the file, the line and the command. Edits that add no command, and reading
   config, go through. The agent runs as you, so this reads the command's text: the wall against a name built at run
   time is the agent's own sandbox.
+- **Cloakroom's own folder:** Claude can't write in `~/.cloakroom`. A shell command that names it is read word by word and
+  goes through only when every program in it is one Cloakroom knows and it only reads, or writes somewhere else. What
+  can't be read for certain is refused.
 - **Activity log:** each line of the event log carries a fingerprint (hash) of the line before it, so an edited
   line shows up. One file per month, kept `"log_months"` months (default 12). `cloakroom report [--since DATE] [--format csv|json]` gives counts per day and
   session by data kind and action, with no values (the dashboard's Export button gives the same CSV).
