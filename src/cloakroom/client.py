@@ -27,9 +27,7 @@ STARTUP_WAIT = float(os.environ.get("CLOAKROOM_STARTUP_WAIT", "40"))  # hooks ha
 HOOK_SECONDS = {"start": 30, "prompt": 60, "pre": 60, "post": 120, "scrub": 30}
 REQUEST_SECONDS = 30.0  # one request when no hook clock runs (the proxy, the command line)
 SLOW = "the check took longer than the agent waits for Cloakroom"
-# How long to try a port before "no answer" counts as "something is there". Windows tries a closed port again for about
-# two seconds before it says that nothing listens; a Mac or Linux says so at once.
-REFUSAL_SECONDS = 5.0 if os.name == "nt" else 0.5
+WINDOWS = os.name == "nt"
 _UNTIL = [0.0]  # time.monotonic() when the running hook must have answered; 0: no clock
 
 
@@ -174,14 +172,18 @@ def _until(done, seconds: float) -> bool:
 
 def _listening(port: int) -> bool:
     """Something holds the port, also when it doesn't answer yet (a loading service resets or keeps waiting the calls
-    that don't fit in its queue): only a refused connection says that nothing is there."""
+    that don't fit in its queue): only a refused connection says that nothing is there. Not on Windows: it refuses a
+    call that doesn't fit too, and either way takes two seconds to say so. Its own list of listeners tells."""
     try:
-        socket.create_connection(("127.0.0.1", port), REFUSAL_SECONDS).close()
-    except ConnectionRefusedError:
-        return False
-    except OSError:
+        socket.create_connection(("127.0.0.1", port), 0.5).close()
         return True
-    return True
+    except OSError as e:
+        if not WINDOWS:
+            return not isinstance(e, ConnectionRefusedError)
+    try:
+        return bool(_windows_listeners(port, "127.0.0.1", "0.0.0.0"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False  # no list: a service that is started for nothing can't take the port, and ends
 
 
 def old_service(port: int) -> str:
@@ -222,11 +224,16 @@ def _run(*argv: str) -> str:
     return subprocess.run(argv, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, **flags).stdout
 
 
+def _windows_listeners(port: int, *hosts: str) -> set[int]:
+    """The ids of the processes that listen on the port at one of these addresses."""
+    rows = [line.split() for line in _run("netstat", "-ano", "-p", "TCP").splitlines()]
+    return {int(r[-1]) for r in rows if r[1:3] in [[f"{h}:{port}", "0.0.0.0:0"] for h in hosts]}
+
+
 def _listener(port: int) -> int | None:
     """The process id that listens on 127.0.0.1:port, among the processes this user can see."""
     if os.name == "nt":
-        found = {int(line.split()[-1]) for line in _run("netstat", "-ano", "-p", "TCP").splitlines()
-                 if line.split()[1:3] == [f"127.0.0.1:{port}", "0.0.0.0:0"]}
+        found = _windows_listeners(port, "127.0.0.1")
     elif sys.platform == "darwin":
         found = {int(n) for n in _run("/usr/sbin/lsof", "-nP", "-t", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN").split()}
     else:

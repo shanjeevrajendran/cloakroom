@@ -17,6 +17,7 @@
 - When a file Claude read directly is withheld, the message no longer says to read the file directly. It says to read smaller parts, or to ask you to open the file.
 - After an upgrade, the first check runs on the new code. The background service kept running the old version until it was restarted; now it is replaced. Another program on that port is never stopped.
 - The background service and `cloakroom proxy` start without looking up a name for your computer. On a Mac where that lookup hangs, each start took about half a minute longer, and the first check was refused.
+- Windows: Cloakroom's background service and proxy no longer take a port that another program holds. Before, two services could end up on one port when many calls arrived while the model loaded.
 - An ordinary word after `token:`, `key:` or `password:` in a sentence, taken for a key once, is no longer masked in everything after. The catch: a real password that is one ordinary word is masked only where a detector finds it, not in later text. With a digit, a capital or a symbol attached to it, it still is.
 - When a message or call is refused because it would send private data, the refusal names the placeholders it means, so you can see what was found.
 - A piece of code taken for a key, such as `re.compile(r`, no longer gets whole outputs withheld. It is still masked where it stands. The catch: a real password shaped like a call of plain words, such as `my_dog(rex)`, is no longer looked for in hidden form (spaced out, cut short or encoded in an output).
