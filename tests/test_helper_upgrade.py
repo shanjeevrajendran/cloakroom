@@ -154,6 +154,16 @@ def test_a_program_that_was_already_running_during_the_upgrade(place):
     assert pids[0] == pids[1]
 
 
+def test_the_first_check_does_not_wait_for_a_name_lookup(place):
+    """Python's HTTP server asks for this computer's name before it listens: 35 seconds on a Mac where that hangs."""
+    program = place.program("one")
+    (program / "sitecustomize.py").write_text("import socket, time\nsocket.getfqdn = lambda *a: time.sleep(60) or 'x'\n")
+    old = place.serve(program)
+    place.change(program, "a new build")
+    assert masked(place.ask(program))
+    old.wait(10)
+
+
 # --- no call goes unchecked during the switch ---------------------------------------------------------------------------
 
 def test_many_calls_at_the_moment_of_the_switch(place):

@@ -253,6 +253,24 @@ def test_without_a_hook_clock_the_first_start_wait_is_what_it_was(monkeypatch):
     assert waited[0] == client.STARTUP_WAIT and waited[1] < 30
 
 
+def test_a_closed_port_is_told_from_one_that_is_taken():
+    """Taken for busy, a closed port would keep the service from ever being started. Windows needs its time to say so."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        assert client._listening(port)  # it never answers, like a service that loads its model
+    assert not client._listening(port)
+
+
+def test_the_proxy_starts_without_a_name_lookup(monkeypatch):
+    """The service's own start: test_helper_upgrade.py."""
+    from cloakroom import proxy
+    monkeypatch.setattr(socket, "getfqdn", lambda *a: pytest.fail("looked up this computer's name"))
+    with proxy.make_server() as srv:
+        assert srv.server_address[0] == srv.server_name == "127.0.0.1" and srv.server_port == srv.server_address[1]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps its 2 second try, then runs without the lock")
 def test_a_session_file_held_by_a_stuck_process_fails_the_mask_instead_of_waiting_for_ever(monkeypatch):
     from cloakroom import config, store, vault

@@ -13,11 +13,12 @@ from __future__ import annotations
 import hmac
 import json
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, build, config, crypto, dashboard, engine, filelog, handoff
+from .localserver import LocalServer
 from .vault import Vault
 
 LOCK = Lock()  # one model instance; calls are serialized
@@ -144,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve():
     crypto.clear_denial()  # a restart asks the Keychain once more
     cfg = config.load()
-    server = ThreadingHTTPServer(("127.0.0.1", cfg["port"]), Handler)
+    server = LocalServer(("127.0.0.1", cfg["port"]), Handler)
     server.mode = cfg["mode"]
     if cfg["mode"] == "full":
         engine.load_model()  # load once at start; raises ModelUnavailable if extras are missing

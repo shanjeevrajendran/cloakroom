@@ -27,6 +27,9 @@ STARTUP_WAIT = float(os.environ.get("CLOAKROOM_STARTUP_WAIT", "40"))  # hooks ha
 HOOK_SECONDS = {"start": 30, "prompt": 60, "pre": 60, "post": 120, "scrub": 30}
 REQUEST_SECONDS = 30.0  # one request when no hook clock runs (the proxy, the command line)
 SLOW = "the check took longer than the agent waits for Cloakroom"
+# How long to try a port before "no answer" counts as "something is there". Windows tries a closed port again for about
+# two seconds before it says that nothing listens; a Mac or Linux says so at once.
+REFUSAL_SECONDS = 5.0 if os.name == "nt" else 0.5
 _UNTIL = [0.0]  # time.monotonic() when the running hook must have answered; 0: no clock
 
 
@@ -173,7 +176,7 @@ def _listening(port: int) -> bool:
     """Something holds the port, also when it doesn't answer yet (a loading service resets or keeps waiting the calls
     that don't fit in its queue): only a refused connection says that nothing is there."""
     try:
-        socket.create_connection(("127.0.0.1", port), 0.5).close()
+        socket.create_connection(("127.0.0.1", port), REFUSAL_SECONDS).close()
     except ConnectionRefusedError:
         return False
     except OSError:
