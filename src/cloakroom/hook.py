@@ -16,7 +16,7 @@ import sys
 import time
 from urllib.parse import unquote_plus, urlsplit
 
-from . import client, config, crypto, decode, egress, engine, events, filelog, handoff, history, media, money, safe, shell
+from . import client, config, crypto, decode, egress, engine, events, filelog, handoff, history, media, money, ownfolder, safe, shell
 # The git commit and push check (gitcheck.py) and what one hook call notes down and how a call is held (hookcall.py)
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
@@ -654,8 +654,9 @@ def _guide_once(session: str) -> str | None:
     return GUIDE
 
 
-HOME_DENY = ("Cloakroom: its own settings (~/.cloakroom) are changed only by you, from the dashboard or "
-             "by typing cr: pause / cr: resume. Claude can't change them.")
+HOME_DENY = ("Cloakroom: its own settings (~/.cloakroom) are changed only by you: from the dashboard, by "
+             "typing cr: pause / cr: resume, or in your own terminal. Claude can't change them, and this call might. If the "
+             "name only belongs in a document, Claude can write it with the Edit or Write tool.")
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"}
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
 
@@ -668,21 +669,23 @@ def _write_paths(tool: str, args: dict) -> list[str]:
 
 
 def _touches_home(tool: str, args: dict, cwd: str = "") -> bool:
-    """A tool call that would change Cloakroom's own files (~/.cloakroom: pause, rules, vault, token)."""
+    """A tool call that would change Cloakroom's own files (~/.cloakroom: pause, rules, vault, token). A shell command
+    that names them is refused unless it is certain that it only reads or writes somewhere else (ownfolder.py)."""
     import glob
-    home = str(config.HOME)
     if tool in WRITE_TOOLS:
-        return any(os.path.realpath(os.path.expanduser(p)).startswith(os.path.realpath(home))
-                   for p in _write_paths(tool, args))
+        return any(ownfolder.inside(p, cwd) for p in _write_paths(tool, args))
     if tool in SHELL_TOOLS:
         cmd = str(args.get("command", ""))
-        if ".cloakroom" in cmd or home in cmd:
+        posix = tool == "Bash" and os.name != "nt"
+        if ownfolder.named(cmd) and not (posix and ownfolder.only_names(cmd, cwd)):
             return True
-        # a globbed name (.cloak*/held.json), expanded from the agent's folder and from your home folder
-        return any(os.path.realpath(m).startswith(os.path.realpath(home))
-                   for w in re.findall(r"[^\s'\"`;|&<>()]*[*?[][^\s'\"`;|&<>()]*", cmd)
-                   for root in (cwd or ".", os.path.expanduser("~"))
-                   for m in glob.glob(os.path.join(root, os.path.expanduser(w)))[:50])
+        # a globbed name (.cloak*/held.json), expanded from the agent's folder and from your home folder; not one of
+        # signs alone (.*/) in a text that no shell or program expands
+        hits = [m for m in re.finditer(r"[^\s'\"`;|&<>()]*[*?[][^\s'\"`;|&<>()]*", cmd)
+                if any(ownfolder.inside(f) for root in (cwd or ".", os.path.expanduser("~"))
+                       for f in glob.glob(os.path.join(root, os.path.expanduser(m.group())))[:50])]
+        text = ownfolder.literal_spans(cmd) if hits and posix else []
+        return any(re.search(r"[\w~]", m.group()) or not any(a <= m.start() and m.end() <= b for a, b in text) for m in hits)
     return False
 
 
@@ -802,7 +805,7 @@ def _self_cli(command: str, cwd: str, posix: bool = False) -> bool:
     removes its installed program. posix: a POSIX shell runs it, so a search for those words can be told apart."""
     if _removes_program(command, cwd):
         return True
-    if posix and _only_searches(command):
+    if posix and (_only_searches(command) or ownfolder.only_names(command, cwd)):
         return False
     if _SELF_CLI.search(command):
         return True
@@ -1177,9 +1180,8 @@ def _cursor_pre(data: dict) -> tuple[bool, dict | None]:
     if tool == "Grep" and args.get("output_mode") not in ("files_with_matches", "count"):
         return True, _deny(agents.GREP_DENY)
     if tool == "Delete":
-        home, cwd = os.path.realpath(str(config.HOME)), data.get("cwd") or os.getcwd()
-        under = any(isinstance(v, str) and os.path.realpath(os.path.join(cwd, os.path.expanduser(v))).startswith(home)
-                    for v in args.values())
+        cwd = data.get("cwd") or os.getcwd()
+        under = any(isinstance(v, str) and ownfolder.inside(v, cwd) for v in args.values())
         return True, _deny(HOME_DENY) if under else _config_hold(tool, args, cwd)
     if tool not in CURSOR_TOOLS:
         _skip("cursor-tool", f"output of Cursor's {tool} tool", say=False)
@@ -1215,6 +1217,12 @@ def _self_deny(tool: str, args: dict, cwd: str) -> dict | None:
         return _deny(HOME_DENY)
     if tool in SHELL_TOOLS and _reads_key(str(args.get("command", ""))):
         return _deny(KEY_DENY)
+    if tool in SHELL_TOOLS:
+        papers = [_existing(os.path.join(cwd, os.path.expanduser(p))) for p in ownfolder.documents_run(str(args.get("command", "")))]
+        if any(ownfolder.named(t) for t in papers):
+            return _deny(HOME_DENY)
+        if any(_SELF_CLI.search(t) for t in papers):
+            return _deny(SELF_DENY)
     if tool in SHELL_TOOLS and _self_cli(str(args.get("command", "")), cwd,
                                                 tool == "Bash" and os.name != "nt"):
         return _deny(SELF_DENY)
