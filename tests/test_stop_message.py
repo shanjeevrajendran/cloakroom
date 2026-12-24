@@ -182,12 +182,12 @@ PLAIN_WORDS = ["preferences", "dashboard", "contraseña"]
 def test_a_plain_word_does_not_stop_a_prompt(word, kind, model):  # noqa: F811
     model[rf"password is (\S+)"] = kind
     assert not blocked(f"the password is {word}")  # new
-    assert word not in post(f"open the {word} page")  # now remembered: masked in tool output
+    assert word in post(f"open the {word} page")  # remembered, but not looked for: an ordinary word
     assert not blocked(f"open the {word} page")
     assert not blocked(NOTE % f"see {word}" + f"open the {word} page")
 
 
-@pytest.mark.parametrize("value", ["preferences1", "Preferences", "prefer-ences", "PREFERENCES", "prefer ences", "pre.ferences",
+@pytest.mark.parametrize("value", ["preferences1", "prefer-ences", "PREFERENCES", "prefer ences", "pre.ferences",
                                    "preferences!", "qmxtrovbakelwyzn"])  # the last: a 16-letter app password
 def test_anything_else_taken_for_a_password_still_stops_it(value, model):  # noqa: F811
     remember(value, kind="SECRET")
@@ -218,7 +218,7 @@ def test_a_remembered_word_with_more_attached(token, stops, model):  # noqa: F81
 def test_a_plain_word_is_no_cover_for_anything_else(number):
     remember("preferences", kind="SECRET")
     assert blocked(f"open preferences {ACCOUNT}") and blocked(f"open preferences {KEY}")
-    assert said(f"open preferences {ACCOUNT}").split("\n")[1].startswith("Found: 1 key or password, 1 account number")
+    assert said(f"open preferences {ACCOUNT}").split("\n")[1].startswith("Found: 1 account number")
 
 
 def test_a_plain_word_of_another_kind_still_stops_it(model):  # noqa: F811

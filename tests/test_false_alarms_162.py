@@ -5,7 +5,7 @@ import re
 import pytest
 from test_commit_check import KEY  # a GitHub-token shape, not a real one
 
-from cloakroom import client, engine, filelog, handoff, hook, rules
+from cloakroom import client, config, engine, filelog, handoff, hook, rules
 
 TAB = "1893274651"
 UUID = "3f9c1b7e-52d4-4a86-9e1f-7b60c2d8a415"
@@ -28,7 +28,7 @@ def model(monkeypatch):
 
     def mask(text, session, ocr=False, roots=None, read="", **more):
         files = filelog.known(roots, read) if roots else None
-        r = engine.mask(text, handoff.vault_for(session), "full", ocr=ocr, files=files, **more)
+        r = engine.mask(text, handoff.vault_for(session), "full", always=config.load()["always"], ocr=ocr, files=files, **more)
         return {"text": r.text, "mode": r.mode, "masked": r.masked, "skipped": r.skipped}
     monkeypatch.setattr(engine, "model_findings", found)
     monkeypatch.setattr(client, "mask", mask)

@@ -552,7 +552,7 @@ def known_values(vault: Vault | None, always=()) -> dict[str, str]:
         for ph, v in vault.by_placeholder.items():
             kind = ph.split("_")[1]
             if kind in SEED_KINDS and len(v) >= decode.KNOWN_MIN and ph not in vault.derived \
-                    and not _APP_ID_VALUE.fullmatch(v) and not ACCOUNT_WORDS.fullmatch(v):
+                    and not _APP_ID_VALUE.fullmatch(v) and not ACCOUNT_WORDS.fullmatch(v) and not stray_word(vault, ph):
                 out[v] = kind
     for entry, kind in always:
         if not entry.startswith("re:") and len(entry) >= decode.KNOWN_MIN:
@@ -564,6 +564,45 @@ def plain_word(value: str) -> bool:
     """One lowercase word, which a detector can take for a password. A run of 16 letters is what an app password looks
     like, so no word that long."""
     return value.isalpha() and value.islower() and len(value) <= 15
+
+
+def _ordinary(value: str) -> bool:
+    return plain_word(value[:1].lower() + value[1:])
+
+
+def stray_word(vault: Vault, ph: str) -> bool:
+    """A remembered key or password that is one ordinary word, lowercase or with a first capital: most likely a word
+    of a sentence taken for one. It is masked where a detector finds it, but looked for in later text only where more
+    is attached to it (attached). One you handed over (cloakroom give) is your decision."""
+    return ph.split("_")[1] in ("SECRET", "PASSWORD") and _ordinary(vault.by_placeholder.get(ph, "")) and ph not in vault.given
+
+
+_BESIDE = r"""[^\s/.,:;"'`()\[\]{}<>]*"""  # what stands directly beside a word, up to a space, a quote or a path's end
+
+
+def attached(text: str, a: int, b: int) -> bool:
+    """A digit, a capital or a symbol stands directly beside the word at text[a:b], so it may be part of a password.
+    Punctuation, Markdown's stars and a hyphenated lowercase word don't count."""
+    sides = re.search(_BESIDE + r"\Z", text[max(0, a - 200):a]).group(), re.match(_BESIDE, text[b:b + 200]).group()
+    left = [re.sub("[-_]", "", s) for s in (sides[0].strip("*—–…“”‘’"), sides[1].strip("!?*—–…“”‘’"))]
+    return not all(not s or s.isalpha() and s.islower() for s in left)
+
+
+def _stray(text: str, vault: Vault) -> list[rules.Finding]:
+    """Remembered ordinary words with more attached to them."""
+    return [rules.Finding(m.start(), m.end(), ph.split("_")[1], "known", keyed=True)
+            for ph, v in vault.by_placeholder.items() if len(v) >= decode.KNOWN_MIN and stray_word(vault, ph)
+            for m in re.finditer(re.escape(v), text) if attached(text, m.start(), m.end())]
+
+
+_SENTENCE = re.compile(r"[ \t]+[a-z]+\b(?=[^\n]*\b(?:a|an|and|are|as|at|by|for|from|in|is|it|its|not|of|on|once|or|that|the|then|"
+                       r"this|to|was|when|which|will|with)\b)")
+
+
+def in_sentence(text: str, a: int, b: int) -> bool:
+    """What stands at text[a:b] follows a colon and a sentence goes on after it ("the token: X reads it once"), so it
+    isn't a config line, which ends or has a comment there."""
+    return bool(re.search(r":[ \t]+$", text[max(0, a - 4):a]) and _SENTENCE.match(text, b))
 
 
 def _known(text: str, known: dict) -> list[rules.Finding]:
@@ -796,7 +835,8 @@ def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
 
 
 def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False,
-           known: dict | None = None, files: dict | None = None, commits=()) -> tuple[list[rules.Finding], list[tuple]]:
+           known: dict | None = None, files: dict | None = None, commits=(),
+           stray=()) -> tuple[list[rules.Finding], list[tuple]]:
     """Findings to mask, and findings skipped as safe (with the reason). ocr: the text came from OCR.
     known: {value: kind} of secrets already seen, matched plain and encoded (known_values).
     files: {value: kind} from the file log, matched plain. commits: short hashes git confirmed as commits."""
@@ -810,7 +850,7 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     keep, skipped = [], []
     where = _Where(text, found, commits)
     rule_verdict: dict = {}  # (start, end) -> (rule kind, skip reason or None); rules come before the model in found
-    for f in _logged(text, files or {}) + found + _always(text, always) + _known(text, known or {}):
+    for f in _logged(text, files or {}) + found + _always(text, always) + _known(text, known or {}) + list(stray):
         if _covered(own, own_starts, f.start, f.end):
             continue
         if f.source in ("your-rule", "file-log") or f.source.startswith("known"):  # no safe-value judgement
@@ -835,7 +875,9 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
         keep += [rules.Finding(m.start(), m.end(), "ACCOUNT", "ocr-digits") for m in OCR_DIGITS.finditer(text)
                  if not _covered(own, own_starts, m.start(), m.end())]
     keep = _unmerge_runs(text, _drop_inner_words(text, keep))
-    return _merge(keep + _repeats(text, keep)), skipped
+    spread = [f for f in keep if f.source == "your-rule" or f.kind not in ("SECRET", "PASSWORD") or not _ordinary(f.value(text))
+              or f.source != "known" and not in_sentence(text, f.start, f.end)]
+    return _merge(keep + _repeats(text, spread)), skipped
 
 
 def _drop_inner_words(text: str, keep: list[rules.Finding]) -> list[rules.Finding]:
@@ -958,7 +1000,8 @@ def kinds_in(texts, vault: Vault | None, mode: str = "full", allow=(), always=()
 def mask(text: str, vault: Vault | None = None, mode: str = "full", allow=(), always=(), ocr: bool = False,
          files: dict | None = None, commits=()) -> Result:
     vault = vault if vault is not None else Vault()
-    findings, skipped = detect(text, mode, allow, always, ocr, known_values(vault, always), files, commits)
+    findings, skipped = detect(text, mode, allow, always, ocr, known_values(vault, always), files, commits,
+                               _stray(text, vault))
     out, last, masked = [], 0, []
     with vault.batch():  # one write of the session file for all of them (it was one per new value)
         for f in findings:

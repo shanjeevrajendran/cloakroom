@@ -106,21 +106,26 @@ def _skip_message(session: str) -> str:
 
 
 PROMPT_OK = {"PERSON"}  # names you type yourself go through; Cloakroom can only block a prompt, not mask it
-_BESIDE = r"""[^\s/.,:;"'`()\[\]{}<>]*"""  # what stands directly beside a word, up to a space, a quote or a path's end
 
 
 def _goes_through(text: str, masked, vault: Vault | None) -> bool:
     """Nothing found in a prompt (text: its masked copy) is a reason to stop it: names only, or one plain lowercase word
-    taken for a key or password ("preferences"). That word is still masked in files and tool output. Not one with a digit,
+    taken for a key or password ("preferences"). That word is still masked where a detector finds it. Not one with a digit,
     a capital or a symbol beside it (the start of a password), nor one you told Cloakroom to mask or handed over
     (cloakroom give)."""
     def plain(ph, source):
         word = vault.by_placeholder.get(ph, "")
-        beside = [re.sub("[-_]", "", a + b.rstrip("!?"))
-                  for a, b in re.findall(f"({_BESIDE}){re.escape(ph)}({_BESIDE})", text)]
-        return (engine.plain_word(word) and all(not s or s.isalpha() and s.islower() for s in beside)
+        return (engine.plain_word(word) and not any(engine.attached(text, *m.span()) for m in re.finditer(re.escape(ph), text))
                 and source != "your-rule" and ph not in vault.given and not engine._always(word, config.load()["always"]))
-    return all(k in PROMPT_OK or k in ("SECRET", "PASSWORD") and plain(p, source) for p, k, source in masked)
+    def of_a_sentence(ph):  # "the token: Word reads it once": a first capital is no reason there
+        at = [m.span() for m in re.finditer(re.escape(ph), text)] if ph else []
+        if not at or not engine.stray_word(vault, ph) or not all(engine.in_sentence(text, a, b) for a, b in at):
+            return False
+        word, always = vault.by_placeholder[ph], config.load()["always"]
+        typed = text.replace(ph, word)  # a rule of yours may need the words around it
+        return not any(word in f.value(typed) for f in engine._always(typed, always))
+    return all(k in PROMPT_OK or k in ("SECRET", "PASSWORD") and (plain(p, source) or of_a_sentence(p))
+               for p, k, source in masked)
 
 
 def _pause_file():
@@ -529,7 +534,8 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
     # each text field, and replace only the fields that hit (structural fields must stay as they are).
     # dates are left out: a fragment like "Oct 11 12:16" repeats harmlessly across a file listing or a log
     vault = Vault(config.vault_path(session))
-    known = {v: ph.split("_")[1] for ph, v in vault.by_placeholder.items() if "_DATE_" not in ph}
+    known = {v: ph.split("_")[1] for ph, v in vault.by_placeholder.items()
+             if "_DATE_" not in ph and not engine.stray_word(vault, ph)}
     # in the output as typed, a 10-character run counts for keys and numbers (head, cut); an email's or a name's run
     # sits in plain text the engine already judged ("sam.x@quillmere.net" known, "sam.x@example.com" shown)
     secrets = [v for v, k in known.items() if k in engine.KNOWN_KINDS]
@@ -1300,9 +1306,10 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
         sites, inside = _page_sites(tool, args, masked, session)
         if sites:
             return _page_hold(tool, args, sites)
-        kinds = _summary([k for _, k, _ in masked] + inside)
+        kinds, names = _summary([k for _, k, _ in masked] + inside), ", ".join(dict.fromkeys(p for p, _, _ in masked))
         return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
-            f"Cloakroom: {tool} would send {kinds} off this machine. Use the placeholders instead of real values.")
+            f"Cloakroom: {tool} would send {kinds} off this machine{names and f' ({names})'}. Use the placeholders instead "
+            "of real values.")
     return None
 
 
