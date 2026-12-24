@@ -535,7 +535,8 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
     # dates are left out: a fragment like "Oct 11 12:16" repeats harmlessly across a file listing or a log
     vault = Vault(config.vault_path(session))
     known = {v: ph.split("_")[1] for ph, v in vault.by_placeholder.items()
-             if "_DATE_" not in ph and not engine.stray_word(vault, ph)}
+             if "_DATE_" not in ph and not engine.stray_word(vault, ph)
+             and not engine.code_fragment(vault, ph)}  # pieces of it stand in most source files
     # in the output as typed, a 10-character run counts for keys and numbers (head, cut); an email's or a name's run
     # sits in plain text the engine already judged ("sam.x@quillmere.net" known, "sam.x@example.com" shown)
     secrets = [v for v, k in known.items() if k in engine.KNOWN_KINDS]
@@ -548,6 +549,11 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
                "the user to open the file and look.]" if data.get("tool_name") == "Read" else
                "Read the file directly instead; Cloakroom masks it on the way in.]"))
     hits = []
+
+    def holds_private(view):
+        masked = client.mask(view, session, roots=roots)["masked"]
+        now = Vault(config.vault_path(session)) if masked else vault  # read again: it holds what this view added
+        return not all(engine.code_fragment(now, ph) for ph, *_ in masked)
 
     def check(t):
         if len(t) < 6:
@@ -563,7 +569,7 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
             shown = _mask_seen(t, seen, vault, kinds)
             hit = decode.known_value_hit(shown, seen, as_typed=True, runs=False)
         for view in ([] if hit else decode.views(t, reverse=reverse)):
-            if decode.known_value_hit(view, seen) or client.mask(view, session, roots=roots)["masked"]:
+            if decode.known_value_hit(view, seen) or holds_private(view):
                 hit = True
                 break
         if hit:

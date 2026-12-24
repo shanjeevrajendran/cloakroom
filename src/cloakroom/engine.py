@@ -595,6 +595,28 @@ def _stray(text: str, vault: Vault) -> list[rules.Finding]:
             for m in re.finditer(re.escape(v), text) if attached(text, m.start(), m.end())]
 
 
+# module.call( or some_call(argument), and Optional[str]) or its like
+_CODE_SHAPE = re.compile(r"(?:(?:[A-Za-z_]\w*\.){1,3}[A-Za-z_]\w*|[A-Za-z]+(?:_[a-z]+)+)\((?:[rbfu]?|[\w.,=]*\)+:?)|"
+                         r"(?:Optional|Union|List|Dict|Set|Tuple|Sequence|Iterable|Callable|Type|list|dict|set|tuple|type)"
+                         r"\[[\w.,|\[\]]+\]\)*:?")
+
+
+# one name in it: lowercase, with a short number at its end or after a first b (sha256, b64decode), or camelCase in parts of
+# three letters or more. None as long as an app password (16 letters).
+_CODE_NAME = re.compile(r"(?=[^\W\d]{1,15}(?![^\W\d]))(?:[a-z]{2,}|[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})+|[A-Z][a-z]{2,})\d{0,3}|"
+                        r"b\d\d[a-z]{3,12}|\d{1,3}")
+
+
+def code_fragment(vault: Vault, ph: str) -> bool:
+    """A remembered piece of code taken for a key: "re.compile(r", "load_token(path)". Its shape is a call or a type and
+    its names are words. A key in random characters is not, nor one with anything after the call. One you handed over
+    (cloakroom give) is your decision."""
+    v = vault.by_placeholder.get(ph, "")
+    if ph in vault.given or len(v) > 80 or not _CODE_SHAPE.fullmatch(v):
+        return False
+    return all(_CODE_NAME.fullmatch(name) for name in re.findall(r"[^\W_]+", re.sub(r"\([rbfu]$", "", v)))
+
+
 _SENTENCE = re.compile(r"[ \t]+[a-z]+\b(?=[^\n]*\b(?:a|an|and|are|as|at|by|for|from|in|is|it|its|not|of|on|once|or|that|the|then|"
                        r"this|to|was|when|which|will|with)\b)")
 
