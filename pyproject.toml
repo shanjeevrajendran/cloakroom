@@ -46,7 +46,7 @@ cloakroom = "cloakroom.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-cloakroom = ["dashboard.html"]
+cloakroom = ["dashboard.html", "words.txt"]
 
 [dependency-groups]
 dev = ["pytest"]
