@@ -25,6 +25,7 @@ git clone https://github.com/shanjeevrajendran/cloakroom
 cd cloakroom
 uv sync                     # installs Cloakroom and pytest into .venv
 uv run pytest -q tests      # rules mode, no model download
+uv run python scripts/run_tests.py   # the same tests, in parts at the same time
 ```
 
 Quick benchmark in rules mode:
