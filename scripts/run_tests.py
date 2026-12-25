@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,8 +16,10 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTCOMES = ("passed", "failed", "skipped", "xfailed", "xpassed", "error")
 
 
-def pytest(*args):
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args], cwd=ROOT,
+def pytest(*args, temp=None):
+    """temp: this part's own temporary folder. In pytest's shared one, parts that end together clean up each other's."""
+    own = [f"--basetemp={temp}"] if temp else []
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *own, *args], cwd=ROOT,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     return r.returncode, r.stdout
 
@@ -44,10 +47,10 @@ def main(args):
         print(listed)
         return code or 1
     total, bad = dict.fromkeys(OUTCOMES, 0), 0
-    with ThreadPoolExecutor(jobs) as pool:
+    with tempfile.TemporaryDirectory() as temp, ThreadPoolExecutor(jobs) as pool:
         # the slowest file first (it alone takes as long as the rest together), then by number of tests
         order = sorted(per_file, key=lambda f: (not f.endswith("test_exposure.py"), -per_file[f]))
-        for name, (code, out) in zip(order, pool.map(lambda f: pytest(f, *args), order)):
+        for name, (code, out) in zip(order, pool.map(lambda f: pytest(f, *args, temp=Path(temp) / Path(f).stem), order)):
             got = counts(out)
             for k, n in got.items():
                 total[k] += n
