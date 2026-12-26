@@ -12,9 +12,9 @@ foreach ($p in @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Ob
   $r = Start-Process cmd.exe -ArgumentList "/c `"$($p.QuietUninstallString) /norestart`"" -Wait -PassThru -WindowStyle Hidden
   Say "  exit $($r.ExitCode)"
 }
-$dlls = '^(vcruntime140|msvcp140|concrt140|vccorlib140|vcomp140).*\.dll$'
+$dlls = '^(vcruntime140|msvcp140|concrt140|vccorlib140|vcomp140).*\.dll$'   # (the _clr0400 ones stay: they belong to .NET, which every Windows has)
 foreach ($folder in "$env:SystemRoot\System32", "$env:SystemRoot\SysWOW64") {
-  foreach ($f in @(Get-ChildItem $folder -File | Where-Object { $_.Name -match $dlls })) {
+  foreach ($f in @(Get-ChildItem $folder -File | Where-Object { $_.Name -match $dlls -and $_.Name -notlike '*_clr0400*' })) {
     & takeown.exe /f $f.FullName /a | Out-Null
     & icacls.exe $f.FullName /grant '*S-1-5-32-544:F' | Out-Null
     Rename-Item $f.FullName "$($f.Name).taken-away"
