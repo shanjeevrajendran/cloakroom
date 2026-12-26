@@ -282,4 +282,4 @@ def test_nor_when_an_earlier_version_remembered_them(model):  # noqa: F811
                                    "my", "mgonzalez", "userid"])
 def test_a_value_beside_the_words_is_still_caught(value, model):  # noqa: F811
     model[rf"\b{value}\b"] = "ACCOUNT"
-    assert blocked(f"please check {value} for us") and value not in post(f"please check {value} for us")
+    assert blocked(f"please check {value} for us") and value not in untag(post(f"please check {value} for us"))  # a tag is random letters
