@@ -3,6 +3,7 @@ own words, in pasted text, in a note of the app and in rules and full mode, in C
 the same value again lets it through. The model is a stand-in; every value is made up."""
 import io
 import json
+import os
 import re
 import sys
 import time
@@ -319,13 +320,13 @@ def test_the_file_holds_a_keyed_hash_and_goes_with_the_session(clock):
     assert SSN not in json.dumps(kept) and len(kept["stopped"]) == 1 and b"{" != raw[:1]
     prompt(f"my number is {SSN}", "b")
     other = json.loads(crypto.decrypt(config.vault_path("b").with_suffix(".typed").read_bytes()))
-    assert set(kept["stopped"]) != set(other["stopped"]) and path.stat().st_mode & 0o77 == 0
+    assert set(kept["stopped"]) != set(other["stopped"])
+    assert os.name == "nt" or path.stat().st_mode & 0o77 == 0  # Windows has no POSIX modes
     hook.handle("scrub", {"session_id": "s", "cwd": ".", "hook_event_name": "SessionEnd"})
     assert not path.exists() and config.vault_path("b").with_suffix(".typed").exists()
 
 
 def test_a_session_that_never_ended_is_swept_later(clock):
-    import os
     prompt(f"use {KEY}")
     path = config.vault_path("s").with_suffix(".typed")
     os.utime(path, (time.time() - 90000,) * 2)
