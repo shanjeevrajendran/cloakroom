@@ -1,0 +1,51 @@
+name: clean-windows
+# Does the plugin's installer work on a Windows machine without Python, uv or the Visual C++ runtime? A GitHub machine has
+# all of them, so prepare.ps1 takes them away first and stops if any is left. Started by a push to this one test branch,
+# which is never merged. Uses no secrets, publishes nothing and uploads nothing: the results are in the job's log.
+on:
+  push:
+    branches: ["claude/project-thread-q4awm3"]
+permissions:
+  contents: read
+concurrency:
+  group: clean-windows
+  cancel-in-progress: true
+jobs:
+  install:
+    name: install (${{ matrix.scenario }})
+    runs-on: windows-2025
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [none, py, uv]   # nothing installed, only Python, only uv
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: keep line ends as they are in the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: build the wheel from this branch
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force C:\cr | Out-Null
+          python -m pip install --quiet build
+          if ($LASTEXITCODE -ne 0) { throw 'pip failed' }
+          python -m build --wheel --outdir C:\cr
+          if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
+          Copy-Item -Recurse plugin C:\cr\plugin
+          Copy-Item scripts\clean-windows\*.ps1 C:\cr\
+          Get-ChildItem C:\cr\*.whl | ForEach-Object { "$($_.Name)  sha256 $((Get-FileHash $_.FullName).Hash.ToLower())" }
+      - name: clean the machine, install as a normal user, check
+        run: C:\cr\prepare.ps1 -Scenario ${{ matrix.scenario }}
+      - name: logs
+        if: always()
+        run: |
+          foreach ($f in 'status.txt', 'check.txt', 'doctor.txt', 'doctor-after-upgrade.txt', 'install-claude.txt', 'uninstall-claude.txt') {
+            if (Test-Path "C:\cr\$f") { "===== $f"; Get-Content "C:\cr\$f" }
+          }
+          $b = 'C:\Users\crtest\.cloakroom\bootstrap.log'
+          if (Test-Path $b) { '===== bootstrap.log'; Get-Content $b -Tail 200 }
+          exit 0
