@@ -58,6 +58,9 @@ if ($Scenario -eq 'py') {  # python.org's installer refuses here (1603: this mac
   $src = Get-ChildItem 'C:\hostedtoolcache\windows\Python.taken-away' -Directory | Where-Object { $_.Name -like '3.12.*' } | Select-Object -First 1
   $dst = "$env:ProgramFiles\Python312"
   Copy-Item -Recurse (Join-Path $src.FullName 'x64') $dst -Exclude 'python3.exe'   # (a link to the old place)
+  Remove-Item -Recurse -Force "$dst\Scripts\*"   # GitHub's copy also has pipx and links to the old place; python.org's has only pip
+  & "$dst\python.exe" -m pip uninstall -y pipx 2>&1 | Out-Null
+  $global:LASTEXITCODE = 0
   [Environment]::SetEnvironmentVariable('Path', "$dst\Scripts\;$dst\;" + [Environment]::GetEnvironmentVariable('Path', 'Machine'), 'Machine')
   Say "python in place: $(& "$dst\python.exe" --version)"
 }
