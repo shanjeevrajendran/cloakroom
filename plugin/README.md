@@ -73,9 +73,9 @@ Claude Code shows a small Cloakroom panel beside the chat; `/cloakroom-panel` op
 
 Everything runs on your machine. Cloakroom reads your prompts, the output of Claude's tool calls and the files
 Claude writes, so it can mask and restore values. It sends none of it anywhere; the details are below. To remove
-everything: `/plugin uninstall cloakroom`, uninstall the program (`uv tool uninstall cloakroom` or
-`pipx uninstall cloakroom`), delete `~/.cloakroom`, and delete the `cloakroom` / `vault-key` entry from your
-system's secure store. How masking works and what it does not protect against:
+everything: `/plugin uninstall cloakroom`, run `cloakroom uninstall claude` in your own terminal (it takes out the
+setting for `@` files), uninstall the program (`uv tool uninstall cloakroom` or `pipx uninstall cloakroom`),
+delete `~/.cloakroom`, and delete the `cloakroom` / `vault-key` entry from your system's secure store. How masking works and what it does not protect against:
 [How it works](https://github.com/shanjeevrajendran/cloakroom/blob/main/docs-HOW-IT-WORKS.md#threat-model).
 Security reports: [SECURITY.md](https://github.com/shanjeevrajendran/cloakroom/blob/main/SECURITY.md).
 
@@ -106,6 +106,6 @@ Security reports: [SECURITY.md](https://github.com/shanjeevrajendran/cloakroom/b
 
 Nothing needs to be installed first (on Mac and Linux, `curl` or `wget`, which almost every system has; else uv,
 pipx or Python 3.10+ with venv). About 1 GB on a Mac, up to about 4 GB elsewhere. To remove it: `/plugin uninstall cloakroom`,
-then `uv tool uninstall cloakroom` (or delete `~/.cloakroom`). Run these in your own terminal: Claude can't remove Cloakroom or approve its own held calls.
+then `cloakroom uninstall claude`, then `uv tool uninstall cloakroom` (or delete `~/.cloakroom`). Run these in your own terminal: Claude can't remove Cloakroom or approve its own held calls.
 
 License: Apache-2.0. Made by Shanjeev Rajendran.
