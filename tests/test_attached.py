@@ -135,6 +135,16 @@ def test_a_name_with_a_hash_or_such_punctuation_is_tried_as_typed_first(send, fo
     assert send("see @key.env#clean", "other") == {}
 
 
+@pytest.mark.parametrize("form", ["@key.env.", "@key.env...", '@"key.env. "', "@key.env.#L3"])
+def test_windows_opens_a_name_without_the_dots_and_spaces_after_it(form, send, folder, monkeypatch):
+    real = attached._regular
+    monkeypatch.setattr(attached, "_regular", lambda p: real(p.rstrip(". ")))
+    monkeypatch.setattr(attached, "WINDOWS", True)
+    reason = send(f"explain {form} please")["reason"]
+    assert "holds what looks like a live Stripe key (line 3)" in reason
+    assert "#" in form or "@key.env holds" in reason
+
+
 def test_a_file_the_app_names_in_its_own_note_is_not_yours(send):
     from test_typed import NOTE
     assert send(NOTE % "see @key.env now" + "ok") == {}

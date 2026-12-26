@@ -189,7 +189,7 @@ def _imports(text: str, folder: str) -> list[str]:
     out = []
     for m in itertools.islice(_IMPORT.finditer(text), IMPORTS_MAX):
         name = m.group(1).replace("\\ ", " ").split("#")[0]
-        for each in dict.fromkeys((name, name.split("]")[0].rstrip(".,:;!?)*_"))):
+        for each in dict.fromkeys(map(attached.on_disk, (name, name.split("]")[0].rstrip(".,:;!?)*_")))):
             if not each or each.startswith(("//", "\\\\", "/net/", "/Network/")) or _NOT_IMPORTED.search(each):
                 continue  # (a network path is not looked up)
             path = os.path.normpath(os.path.join(folder, os.path.expanduser(each) if each.startswith("~/") else each))

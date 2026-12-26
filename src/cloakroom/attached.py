@@ -20,6 +20,7 @@ from . import client, engine, typed
 
 SETTING = "CLAUDE_CODE_DISABLE_FILE_MENTIONS"  # Claude Code's own; cloakroom install claude and the plugin turn it on (agents.py)
 SINCE = (2, 1, 299)  # the first Claude Code that knows it
+WINDOWS = os.name == "nt"
 FILE_MAX = 1024 * 1024
 FILES_MAX = 20
 MODEL_MAX = 100_000  # characters the model reads in one message's files; the rules read the rest
@@ -33,7 +34,7 @@ _PICTURE = re.compile(r"(?i)\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|pdf)$")
 @dataclass(frozen=True)
 class File:
     at: int        # where its @ stands in the message
-    name: str      # as you typed it, without the @
+    name: str      # as you typed it, without the @ (on_disk)
     path: str
     first: int     # the first and last line asked for, 1 and 0: all of it
     last: int
@@ -60,6 +61,11 @@ def read_masked() -> bool:
     return turned_on(os.environ.get(SETTING, "")) and known()
 
 
+def on_disk(name: str) -> str:
+    """The name of the file that opens: Windows drops dots and spaces at the end of a name ("a.md." is a.md)."""
+    return name.rstrip(". ") if WINDOWS else name
+
+
 def mentions(prompt: str, cwd: str) -> list[File]:
     """The files a message attaches: only what exists as a regular file."""
     if read_masked():
@@ -68,12 +74,13 @@ def mentions(prompt: str, cwd: str) -> list[File]:
     for m in _MENTION.finditer(prompt):
         typed_name = m.group(1) or m.group(2)
         for name, bare, part in _readings(typed_name):
+            bare = on_disk(bare)
             path = os.path.join(cwd or ".", os.path.expanduser(bare))
             if bare and _regular(path):
                 lines = _LINES.fullmatch(part)
                 first = int(lines.group(1)) if lines else 1
                 last = 0 if not lines else int(lines.group(2)) if lines.group(2) else first
-                out.append(File(m.start(), name, os.path.realpath(path), first, last))
+                out.append(File(m.start(), on_disk(name), os.path.realpath(path), first, last))
                 break
     return out
 

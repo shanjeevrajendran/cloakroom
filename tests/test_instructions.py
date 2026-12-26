@@ -8,7 +8,7 @@ import time
 import pytest
 from test_install_claude import home  # noqa: F401  (a fixture)
 
-from cloakroom import config, hook, instructions
+from cloakroom import attached, config, hook, instructions
 
 KEY = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 MAIL, PHONE = "lena.brook@quillmere.net", "415-820-4471"
@@ -244,6 +244,18 @@ def test_imports_the_way_claude_code_reads_them(work):
     put(work / "CLAUDE.md", "See @a.md. and **@b.md**, _@c.md_ [@d.md](x)\n- @Design\\ Docs/s.md\n@e.md#part\n"
                             "`@f.md` (@g.md) you@h.md \"@i.md\"\n```\n@j.md\n```\n@gone.md @.\n<!-- @f.md -->\n")
     assert named(work) == {"CLAUDE.md", "a.md", "b.md", "c.md", "d.md", "e.md", "Design Docs/s.md"}
+
+
+def test_a_dot_after_an_import_is_left_off_on_windows_too(work, monkeypatch):
+    """Windows opens a.md for "a.md.", so the name as written is found there."""
+    real = instructions._regular
+    monkeypatch.setattr(instructions, "_regular", lambda p: real(p.rstrip(". ")))
+    monkeypatch.setattr(attached, "WINDOWS", True)
+    put(work / "a.md", f"x\n{MAIL}\n")
+    put(work / "key.pem", f"{MAIL}\n")
+    put(work / "CLAUDE.md", "See @a.md. and @a.md... and @key.pem. @. @..\n")
+    assert named(work) == {"CLAUDE.md", "a.md"}
+    assert "a.md line 2 holds" in said()
 
 
 def test_imports_go_four_deep_from_their_own_folder_and_round_in_no_circle(work):
