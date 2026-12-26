@@ -61,7 +61,8 @@ if ($Scenario -eq 'py') {
   $sig = Get-AuthenticodeSignature $exe
   if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Python Software Foundation') { throw "the Python installer's signature is not valid: $($sig.Status)" }
 }
-& icacls.exe C:\cr /grant 'crtest:(OI)(CI)M' /T | Out-Null
+& icacls.exe C:\cr /grant 'crtest:(OI)(CI)M' | Out-Null
+& icacls.exe 'C:\cr\*' /reset /T /C /Q | Out-Null   # files take the folder's rights (Python's build leaves the wheel private to the builder)
 Set-Service seclogon -StartupType Manual; Start-Service seclogon   # starting a program as another user needs it
 
 # --- 5. run the test as that user, and wait ---

@@ -83,6 +83,7 @@ if ($sc -eq 'uv') {  # people who have the last release: what an upgrade does, w
   Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $boot -Upgrade" -WindowStyle Hidden
   S "upgrade $old to ${ver}: $(Wait-Log 'done:' 'upgrade to .* failed|upgrade failed|upgrade postponed' 20)"
   S "program now: $((& cloakroom --version 2>&1 | Out-String).Trim())"
+  $global:LASTEXITCODE = 99
   & cloakroom doctor *> C:\cr\doctor-after-upgrade.txt; S "doctor after the upgrade: exit $LASTEXITCODE"
 }
 S 'ALLDONE'
