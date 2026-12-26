@@ -45,6 +45,7 @@ if ($sc -eq 'py') { $left = @($left | Where-Object { $_ -notlike "$env:ProgramFi
 if ($left.Count) { S "clean: NO, still here: $($left -join ', ')"; S 'ALLDONE'; exit 1 }
 S 'clean: yes'
 if ($sc -eq 'py') {
+  if ("$(& python --version 2>&1)" -notlike 'Python 3.12*') { S 'python: not there'; S 'ALLDONE'; exit 1 }
   S "python: $(& python --version 2>&1) at $((Get-Command python -ErrorAction SilentlyContinue).Source)"
 }
 if ($sc -eq 'uv') {

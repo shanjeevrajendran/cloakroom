@@ -54,17 +54,12 @@ $pw = ConvertTo-SecureString ('aA1!' + [Convert]::ToBase64String($raw)) -AsPlain
 New-LocalUser -Name crtest -Password $pw -PasswordNeverExpires | Out-Null
 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member crtest -ErrorAction SilentlyContinue   # Users
 if (@(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.Name -like '*\crtest' }).Count) { throw 'crtest is an administrator' }
-if ($Scenario -eq 'py') {
-  $exe = 'C:\cr\python-installer.exe'
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  Invoke-WebRequest -UseBasicParsing 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $exe
-  $sig = Get-AuthenticodeSignature $exe
-  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Python Software Foundation') { throw "the Python installer's signature is not valid: $($sig.Status)" }
-  # for all users, by the administrator: the per-user install hangs when it is started without a desktop
-  $r = Start-Process $exe -ArgumentList '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1' -PassThru
-  $null = $r.Handle
-  if (-not $r.WaitForExit(600000)) { throw 'the Python installer did not finish in 10 minutes' }
-  Say "python installer exit $($r.ExitCode)"
+if ($Scenario -eq 'py') {  # python.org's installer refuses here (1603: this machine had the same Python before), so its files are put in place by hand
+  $src = Get-ChildItem 'C:\hostedtoolcache\windows\Python.taken-away' -Directory | Where-Object { $_.Name -like '3.12.*' } | Select-Object -First 1
+  $dst = "$env:ProgramFiles\Python312"
+  Copy-Item -Recurse (Join-Path $src.FullName 'x64') $dst
+  [Environment]::SetEnvironmentVariable('Path', "$dst\Scripts\;$dst\;" + [Environment]::GetEnvironmentVariable('Path', 'Machine'), 'Machine')
+  Say "python in place: $(& "$dst\python.exe" --version)"
 }
 & icacls.exe C:\cr /grant 'crtest:(OI)(CI)M' | Out-Null
 & icacls.exe 'C:\cr\*' /reset /T /C /Q | Out-Null   # files take the folder's rights (Python's build leaves the wheel private to the builder)
