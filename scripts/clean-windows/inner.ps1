@@ -41,13 +41,11 @@ foreach ($n in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
 }
 foreach ($k in 'HKLM:\SOFTWARE\Python', 'HKCU:\SOFTWARE\Python') { if (Test-Path $k) { $left += $k } }
 foreach ($d in '.local', '.cargo', '.cloakroom', '.claude') { if (Test-Path (Join-Path $env:USERPROFILE $d)) { $left += "~\$d" } }
+if ($sc -eq 'py') { $left = @($left | Where-Object { $_ -notlike "$env:ProgramFiles\Python312\*" -and $_ -notlike "$env:SystemRoot\py.exe" -and $_ -ne 'HKLM:\SOFTWARE\Python' }) }   # the Python this scenario is about
 if ($left.Count) { S "clean: NO, still here: $($left -join ', ')"; S 'ALLDONE'; exit 1 }
 S 'clean: yes'
 if ($sc -eq 'py') {
-  $p = Start-Process 'C:\cr\python-installer.exe' -ArgumentList '/quiet InstallAllUsers=0 InstallLauncherAllUsers=0 PrependPath=1 Include_launcher=1' -PassThru   # (the launcher for all users asks for an administrator)
-  $null = $p.Handle
-  if (-not $p.WaitForExit(600000)) { S 'the Python installer did not finish in 10 minutes'; S 'ALLDONE'; exit 1 }
-  New-Path; S "python installer exit $($p.ExitCode): $(& python --version 2>&1)"
+  S "python: $(& python --version 2>&1) at $((Get-Command python -ErrorAction SilentlyContinue).Source)"
 }
 if ($sc -eq 'uv') {
   powershell -NoProfile -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | iex" 2>&1 | Out-Null

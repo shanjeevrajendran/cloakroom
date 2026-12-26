@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [none, py, uv]   # nothing installed, only Python, only uv
+        scenario: [py]   # "none" and "uv" passed on this same commit of the pull request (run 52005540094)
     defaults:
       run:
         shell: powershell

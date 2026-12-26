@@ -60,6 +60,11 @@ if ($Scenario -eq 'py') {
   Invoke-WebRequest -UseBasicParsing 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $exe
   $sig = Get-AuthenticodeSignature $exe
   if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Python Software Foundation') { throw "the Python installer's signature is not valid: $($sig.Status)" }
+  # for all users, by the administrator: the per-user install hangs when it is started without a desktop
+  $r = Start-Process $exe -ArgumentList '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1' -PassThru
+  $null = $r.Handle
+  if (-not $r.WaitForExit(600000)) { throw 'the Python installer did not finish in 10 minutes' }
+  Say "python installer exit $($r.ExitCode)"
 }
 & icacls.exe C:\cr /grant 'crtest:(OI)(CI)M' | Out-Null
 & icacls.exe 'C:\cr\*' /reset /T /C /Q | Out-Null   # files take the folder's rights (Python's build leaves the wheel private to the builder)
