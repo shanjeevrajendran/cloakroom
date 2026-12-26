@@ -44,7 +44,9 @@ foreach ($d in '.local', '.cargo', '.cloakroom', '.claude') { if (Test-Path (Joi
 if ($left.Count) { S "clean: NO, still here: $($left -join ', ')"; S 'ALLDONE'; exit 1 }
 S 'clean: yes'
 if ($sc -eq 'py') {
-  $p = Start-Process 'C:\cr\python-installer.exe' -ArgumentList '/quiet InstallAllUsers=0 PrependPath=1 Include_launcher=1' -Wait -PassThru
+  $p = Start-Process 'C:\cr\python-installer.exe' -ArgumentList '/quiet InstallAllUsers=0 InstallLauncherAllUsers=0 PrependPath=1 Include_launcher=1' -PassThru   # (the launcher for all users asks for an administrator)
+  $null = $p.Handle
+  if (-not $p.WaitForExit(600000)) { S 'the Python installer did not finish in 10 minutes'; S 'ALLDONE'; exit 1 }
   New-Path; S "python installer exit $($p.ExitCode): $(& python --version 2>&1)"
 }
 if ($sc -eq 'uv') {
