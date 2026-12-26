@@ -26,6 +26,15 @@ foreach ($folder in "$env:SystemRoot\System32", "$env:SystemRoot\SysWOW64") {
 foreach ($d in 'C:\hostedtoolcache\windows\Python', 'C:\hostedtoolcache\windows\PyPy', 'C:\Miniconda', 'C:\Program Files (x86)\pipx', 'C:\Program Files (x86)\pipx_bin', "$env:SystemRoot\py.exe", "$env:SystemRoot\pyw.exe") {
   if (Test-Path $d) { Rename-Item $d ((Split-Path $d -Leaf) + '.taken-away'); Say "renamed $d" }
 }
+# Linux's bash launcher (a new Windows has it only after WSL is set up), and the tool folders GitHub gives every new user
+foreach ($n in 'bash.exe', 'wsl.exe') {
+  $f = "$env:SystemRoot\System32\$n"
+  if (Test-Path $f) {
+    & takeown.exe /f $f /a | Out-Null; & icacls.exe $f /grant '*S-1-5-32-544:F' | Out-Null
+    Rename-Item $f "$n.taken-away"; Say "renamed $f"
+  }
+}
+foreach ($d in @(Get-ChildItem 'C:\Users\Default' -Directory -Force | Where-Object { $_.Name -like '.*' })) { Remove-Item -Recurse -Force $d.FullName; Say "removed $($d.FullName)" }
 foreach ($k in 'HKLM:\SOFTWARE\Python', 'HKLM:\SOFTWARE\WOW6432Node\Python') {
   if (Test-Path $k) { Remove-Item -Recurse -Force $k; Say "removed $k" }
 }
