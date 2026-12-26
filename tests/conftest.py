@@ -1,5 +1,6 @@
 import base64
 import importlib
+import os
 
 import pytest
 
@@ -11,6 +12,10 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("CLOAKROOM_MODE", "rules")
     monkeypatch.setenv("CLOAKROOM_PORT", "1")  # never the service of a real install: a test can stop what runs there
     monkeypatch.setenv("CLOAKROOM_VAULT_KEY", base64.b64encode(b"k" * 32).decode())
+    # git as on a fresh machine: a personal ignore list, hooks path or commit signing would change the results
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))  # git/ignore is read from here even so
     # the tests stand in for your own terminal: no agent marker, a terminal (test_injection_replay checks the refusal)
     from cloakroom import cli
     for marker in cli.AGENT_MARKERS:
