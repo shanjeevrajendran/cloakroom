@@ -40,7 +40,7 @@ Example result:
 
 ```
 ok   python: 3.14.7 on Darwin arm64
-ok   version: cloakroom 1.6.2
+ok   version: cloakroom 1.7.0
 ok   mode: full
 ok   vault key: OS secure store
 ...   model: loading (the first run downloads it once, about 1 GB; that can take a minute or two)
@@ -309,7 +309,7 @@ Claude Code also saves every chat on your disk. A prompt Cloakroom stops is take
 It stops accidental exposure: secrets and personal data in files, logs and command output an agent reads while working. It is not a sandbox (a sealed-off space the AI can’t get out of). A prompt injection (hidden instructions in a file that steer the AI) is contained, not prevented. The agent only ever has placeholders. Secrets Cloakroom has seen are held on the way out, whatever tool carries them. And the agent can’t approve its own held call, switch Cloakroom off or add a hook. Out of scope: an AI taken over this way that is set on sneaking data out through its own encodings, or a value built a piece at a time; data you paste into prompts on purpose (prompts can be blocked, not rewritten); what other tools on your machine send elsewhere.
 
 #### Prompts
-Prompts can only be blocked, not masked. A blocked prompt never reaches the model. Claude Code writes it to the chat it saves on disk, and Cloakroom takes it out of the current session’s copy (see Stopped prompts leave the saved chat). Codex and Gemini keep it in their saved chats.
+Prompts can only be blocked, not masked. Typed messages pause once for recognised high-risk secrets, cards and social security numbers. Passwords in ordinary words, emails and addresses you type go through, and a name alone always did. A blocked prompt never reaches the model. Claude Code writes it to the chat it saves on disk, and Cloakroom takes it out of the current session’s copy (see Stopped prompts leave the saved chat). Codex and Gemini keep it in their saved chats.
 
 #### Failed commands
 In Claude Code, the error output of a tool call that fails goes through a hook step that can add notes but can’t change the text. So it can’t be masked and may reach the model with a key or personal value in it. Keep keys out of commands that print them.

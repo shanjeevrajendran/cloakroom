@@ -94,7 +94,7 @@ def _post(path: str, body: dict, timeout: float | None = None, wait: float | Non
 
     def request():
         left = seconds_left(timeout)
-        sent = {**body, "seconds": round(left, 2)} if path in ("/mask", "/look") else body  # the service stops there too
+        sent = {**body, "seconds": round(left, 2)} if path in ("/mask", "/look", "/find") else body  # the service stops there too
         return urllib.request.Request(f"http://127.0.0.1:{port}{path}", json.dumps(sent).encode(),
                                       {"Content-Type": "application/json", "X-Cloakroom-Token": config.token()}), left
     for _ in range(3):  # another call may find the service outdated and stop it between these two steps
@@ -324,6 +324,15 @@ def look(texts: list[str], session: str) -> set[str]:
     if cfg["mode"] == "rules":
         return engine.kinds_in(texts, handoff.vault_for(session), "rules", cfg["allow"], cfg["always"])
     return set(_post("/look", {"texts": texts, "session": session})["kinds"])
+
+
+def find(text: str, session: str, seconds: float | None = None) -> list[tuple[int, int, str, str]]:
+    """(start, end, kind, source) of what the text itself shows, whatever the session remembers. Nothing is stored.
+    seconds: the longest to wait for it."""
+    cfg = config.load()
+    if cfg["mode"] == "rules":
+        return engine.fresh(text, "rules", cfg["allow"], cfg["always"])
+    return [tuple(f) for f in _post("/find", {"text": text, "session": session}, seconds)["found"]]
 
 
 def restore(text: str, session: str) -> dict:

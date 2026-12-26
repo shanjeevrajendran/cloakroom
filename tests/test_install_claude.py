@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 PROGRAM = "/opt/cloak room/bin/cloakroom"
+MENTIONS = "CLAUDE_CODE_DISABLE_FILE_MENTIONS"
 PLUGIN_HOOKS = Path(__file__).resolve().parent.parent / "plugin" / "hooks" / "hooks.json"
 MINE = {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/audit.py"}]}
 SETTINGS = {"model": "opus", "env": {"FOO": "bar"}, "permissions": {"allow": ["Bash(ls:*)"]},
@@ -47,7 +48,8 @@ def test_install_registers_the_plugins_hooks_and_keeps_everything_else(home, cap
     assert cli.main(["install", "claude"]) == 0
     assert "hooks written to" in capsys.readouterr().out
     data = json.loads(settings(home).read_text())
-    assert {k: v for k, v in data.items() if k != "hooks"} == {k: v for k, v in SETTINGS.items() if k != "hooks"}
+    assert {k: v for k, v in data.items() if k != "hooks"} == {
+        **{k: v for k, v in SETTINGS.items() if k != "hooks"}, "env": {"FOO": "bar", MENTIONS: "1"}}
     assert data["hooks"]["PreToolUse"][0] == MINE and data["hooks"]["Notification"] == SETTINGS["hooks"]["Notification"]
     assert (home / ".claude" / "settings.json.cloakroom-backup").read_bytes() == before
     # the same events, matchers, timeouts and hook arguments as the plugin's hooks.json
@@ -110,8 +112,56 @@ def test_uninstall_of_a_file_that_held_only_ours_leaves_the_rest(home):
 def test_install_without_a_settings_file_creates_it(home):
     from cloakroom import agents
     path, changed = agents.install_claude(PROGRAM)
-    assert changed and Path(path) == settings(home) and set(json.loads(settings(home).read_text())) == {"hooks"}
+    assert changed and Path(path) == settings(home) and set(json.loads(settings(home).read_text())) == {"hooks", "env"}
     assert not (home / ".claude" / "settings.json.cloakroom-backup").exists()  # there was nothing to back up
+
+
+@pytest.mark.parametrize("value", ["0", "1", "true", ""])
+def test_a_value_you_set_yourself_is_never_changed_or_removed(home, value, capsys):
+    from cloakroom import cli
+    yours = {"env": {MENTIONS: value}}
+    settings(home).write_text(json.dumps(yours))
+    assert cli.main(["install", "claude"]) == 0 and cli.main(["install", "claude"]) == 0
+    assert json.loads(settings(home).read_text())["env"] == yours["env"]
+    assert ("Files you attach with @" in capsys.readouterr().out) == (value in ("1", "true"))
+    assert cli.main(["uninstall", "claude"]) == 0
+    assert json.loads(settings(home).read_text()) == yours
+
+
+def test_the_setting_goes_only_while_it_is_as_cloakroom_wrote_it(home):
+    from cloakroom import agents
+    agents.install_claude(PROGRAM)
+    data = json.loads(settings(home).read_text())
+    data["env"][MENTIONS] = "0"  # you changed it since
+    settings(home).write_text(json.dumps(data))
+    agents.install_claude(PROGRAM)
+    agents.uninstall_claude()
+    assert json.loads(settings(home).read_text()) == {"env": {MENTIONS: "0"}}
+    settings(home).write_text(json.dumps({"env": {MENTIONS: "1"}}))  # and this one is yours: Cloakroom's was taken back
+    agents.uninstall_claude()
+    assert json.loads(settings(home).read_text()) == {"env": {MENTIONS: "1"}}
+
+
+def test_an_older_install_gets_the_setting_when_run_again(home):
+    from cloakroom import agents
+    agents.install_claude(PROGRAM)
+    data = json.loads(settings(home).read_text())
+    del data["env"]
+    settings(home).write_text(json.dumps(data))
+    assert agents.install_claude(PROGRAM)[1] and json.loads(settings(home).read_text())["env"] == {MENTIONS: "1"}
+
+
+def test_doctor_says_whether_attached_files_are_read_masked(home, capsys):
+    from cloakroom import agents, cli
+    agents.install_claude(PROGRAM)
+    cli._doctor()
+    assert "ok   files attached with @: Claude reads them with its own tool" in capsys.readouterr().out
+    data = json.loads(settings(home).read_text())
+    data["env"][MENTIONS] = "0"
+    settings(home).write_text(json.dumps(data))
+    cli._doctor()
+    said = capsys.readouterr().out
+    assert "warn  files attached with @: Claude Code adds their text itself" in said and f'"{MENTIONS}": "1"' in said
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")

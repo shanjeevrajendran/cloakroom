@@ -206,3 +206,62 @@ def test_the_text_says_what_is_true(place):
     for command in ("rm -rf ~/.cloakroom", "python3 -c \"print('~/.cloakroom')\""):
         why = refused(command, place[1])
         assert "cr: allow" not in why and "Edit or Write tool" in why and "your own terminal" in why and "dashboard" in why
+
+
+# --- opening its files with a file tool (1.7.0) ---------------------------------------------------------------------------
+
+def opened(tool, args, cwd, **more):
+    out = hook.handle("pre", {"session_id": "t", "cwd": str(cwd), "tool_name": tool, "tool_input": args, **more}) or {}
+    h = out.get("hookSpecificOutput") or {}
+    return "" if h.get("permissionDecision") == "deny" and "own files" in h["permissionDecisionReason"] else "open"
+
+
+@pytest.mark.parametrize("name", ["token", "vault.key", "sessions/t.json", "held.json", "", "TOKEN"])
+@pytest.mark.parametrize("tool,field", [("Read", "file_path"), ("Grep", "path"), ("NotebookRead", "notebook_path"), ("view_image", "path"),
+                                        ("mcp__filesystem__read_text_file", "path"), ("mcp__x__open", "uri"), ("SendUserFile", "files")])
+def test_its_files_can_not_be_opened_with_a_file_tool(tool, field, name, place):
+    home, project, scratch = place
+    for path in (home / ".cloakroom" / name, scratch / "way" / name, f"~/.cloakroom/{name}", f"../../.cloakroom/{name}"):
+        value = f"file://{path}" if field == "uri" and str(path).startswith("/") else str(path)
+        assert not opened(tool, {field: [value] if field == "files" else value}, project), value
+
+
+def test_a_search_that_picks_them_by_pattern_is_refused_too(place):
+    home, project, _ = place
+    assert not opened("Grep", {"pattern": ".", "path": str(home), "glob": ".cloakroom/*"}, project)
+
+
+@pytest.mark.parametrize("name", ["hook.log", "config.json", "pause.json"])
+def test_its_logs_and_settings_can(name, place):
+    assert opened("Read", {"file_path": f"~/.cloakroom/{name}"}, place[1])
+
+
+def test_other_files_and_other_words_go_through(place):
+    home, project, _ = place
+    assert opened("Read", {"file_path": str(home / ".cloakroom-wt-9" / "src" / "a.py")}, project)
+    assert opened("Read", {"file_path": "docs/guide.md"}, project) and opened("Glob", {"pattern": "*", "path": "~/.cloakroom"}, project)
+    assert opened("Agent", {"prompt": "~/.cloakroom/token", "description": "x"}, project)
+    assert opened("Grep", {"pattern": "~/.cloakroom", "path": "docs"}, project)
+
+
+def test_cursor_reads_its_masked_copies_and_nothing_else_there(place):
+    home, project, _ = place
+    copies = home / ".cloakroom" / "cursor" / "t"
+    copies.mkdir(parents=True)
+    (copies / "a.txt").write_text("x")
+    for event in ("preToolUse", "beforeReadFile"):
+        more = {"_cloakroom_agent": "cursor", "_cursor_event": event, "content": "x"}
+        assert opened("Read", {"file_path": str(copies / "a.txt")}, project, **more)
+        assert not opened("Read", {"file_path": "~/.cloakroom/token"}, project, **more)
+    assert not opened("", {}, project, _cloakroom_agent="cursor", _cursor_event="beforeReadFile", content="x",
+                      file_path=str(home / ".cloakroom" / "token"))
+
+
+def test_a_search_from_a_folder_above_does_not_show_the_token(place):
+    token = config.token() if (config.HOME / "token").unlink() is None else ""
+    out = hook.handle("post", {"session_id": "t", "cwd": str(place[1]), "tool_name": "Grep", "tool_input": {"pattern": ".", "path": ".."},
+                               "tool_response": {"content": f".cloakroom/token:1:{token}\ndocs/a.md:1:hello"}})
+    shown = out["hookSpecificOutput"]["updatedToolOutput"]["content"]
+    assert token not in shown and ("docs/a.md:1:hello" in shown)
+    out = hook.handle("post", {"session_id": "t", "cwd": ".", "tool_name": "Grep", "tool_input": {}, "tool_response": {"content": token}})
+    assert token not in str(out) and hook.OWN_TOKEN in str(out)

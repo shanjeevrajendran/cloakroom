@@ -85,11 +85,12 @@ def test_engine_unchanged_without_known_values():
     assert engine.mask(text, Vault(), mode="rules").text == text
 
 
-def test_prompt_with_encoded_known_secret_is_blocked(monkeypatch, capsys):
+def test_prompt_with_encoded_known_secret_goes_through(monkeypatch, capsys):
+    """1.7.0: what is remembered from earlier no longer stops a message (it did before); files and output stay masked."""
     learn(monkeypatch, capsys)
     out = run_hook("prompt", {"session_id": "t", "prompt": f"decode this: {ENCODINGS['url-encoded']}"},
                    monkeypatch, capsys)
-    assert out["decision"] == "block" and SECRET not in out["reason"]
+    assert not out or "decision" not in out
 
 
 def test_tool_output_with_encoded_known_secret_is_masked(monkeypatch, capsys):

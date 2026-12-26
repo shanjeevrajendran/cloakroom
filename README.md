@@ -102,7 +102,8 @@ New in 1.4:
 
 | | Claude Code | Codex (CLI, app) | Gemini CLI | Cursor (editor, agent) |
 |---|---|---|---|---|
-| Prompts you type | ⛔ stopped, safe copy offered | ⛔ stopped, safe copy offered | ⛔ stopped, safe copy offered | ⛔ editor · ✗ command-line agent |
+| Keys, cards and social security numbers you type | ⛔ stopped once, safe copy offered | ⛔ stopped once, safe copy offered | ⛔ stopped once, safe copy offered | ⛔ editor · ✗ command-line agent |
+| Names, emails, addresses and everyday-word passwords you type | ✗ go through | ✗ go through | ✗ go through | ✗ go through |
 | File reads, command output, MCP results | ✓ | ✓ · ✗ long-running commands | ✓ | ✓ |
 | Images and PDFs (local OCR) | ✓ | ✓ | ✓ · ⛔ PDFs held | ✓ |
 | Real values put back in writes and commands | ✓ | ✓ | ✓ | ✓ shell · ⛔ placeholder writes refused |
@@ -120,6 +121,10 @@ text than secret-only scanners. Method and raw numbers: [bench/RESULTS.md](bench
 
 ## Recent releases
 
+- **1.7.0**: far fewer stops while you type. Typed messages pause once for recognised high-risk secrets, cards and social security numbers. Send the
+  message again and it goes. The catch: passwords in ordinary words, emails and addresses you type now go through
+  (a name alone always did). `"strict_prompts": true` brings the old stops back. Files attached with `@` in Claude Code
+  are checked too, and one line tells you when `CLAUDE.md` holds something private.
 - **1.6.2**: a held call asks you in Claude Code's own approval prompt, and `cr: allow` works however old the hold is.
   A page stopped only for its web address can be opened with your OK. A stopped prompt says in plain words what was
   found and gives you a safe copy to send. Fewer false alarms from ordinary words, pieces of code and the Claude app's
@@ -139,7 +144,9 @@ All releases: [cloakroom.sh/releases](https://cloakroom.sh/releases) · [CHANGEL
 - **Not a sandbox.** It stops accidental leaks and contains prompt injection; it doesn't prevent it. An agent runs
   as you, so the agent's own sandbox is the outer wall.
 - **Not everything has a hook.** Cursor's Tab completion and the vendors' own server-side web search aren't seen.
-- **Typed prompts are stopped, not rewritten.** Agents let a hook block a prompt but not reliably change it.
+- **Not a filter for what you type.** Typed messages pause once for recognised high-risk secrets, cards and social security numbers.
+  Agents let a hook block a prompt but not reliably change it, so passwords in ordinary words, emails and addresses you
+  type go through as they are.
 
 <a id="ways-to-run"></a>
 

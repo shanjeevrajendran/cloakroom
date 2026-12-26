@@ -13,7 +13,7 @@ Useful to include: the Cloakroom version (`uv tool list` or `pip show cloakroom`
 ## What counts
 
 - A way for a real value to reach the model despite Cloakroom running (in a tool result, a restored command, an
-  encoded dump, ...).
+  encoded dump, ...). What you type yourself is different: only recognised keys, cards and social security numbers pause it.
 - Problems with the vault: values written in plain text, a weak key, other local processes reading or restoring
   values.
 - A placeholder restore that can be abused, for example to send a real value somewhere the user didn't intend.

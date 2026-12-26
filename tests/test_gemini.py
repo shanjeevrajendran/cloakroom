@@ -59,7 +59,7 @@ def placeholder(monkeypatch, capsys):
 def test_prompt_with_a_key_is_stopped_with_what_to_do(monkeypatch, capsys):
     out = gemini("prompt", {"prompt": f"deploy with {KEY}"}, monkeypatch, capsys)
     assert out["decision"] == "deny" and KEY not in json.dumps(out)
-    assert out["reason"].startswith("Cloakroom stopped this message, so it wasn't sent.\nFound: 1 key or password, in your own words.")
+    assert out["reason"].startswith("Not sent: looks like ")  # 1.7.0: shorter (test_typed.py)
     assert "not the real values:\ndeploy with PII_SECRET_1_" in out["reason"]
     assert "hookSpecificOutput" not in out
 

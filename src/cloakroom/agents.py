@@ -106,7 +106,11 @@ def _codex_words(text):
 
 def _prompt_reason(reason, name):
     """hook.py's prompt stop as this agent's: the copy with placeholders kept exactly as it is (never renamed)."""
-    from .hook import COPY_HEAD, STOPPED  # the hook ran, so it can be imported
+    from .hook import COPY_HEAD, STOPPED, typed  # the hook ran, so it can be imported
+    if (reason or "").startswith(typed.NOT_SENT) and typed.COPY in reason:
+        head, mark, rest = reason.partition(typed.COPY)
+        copy, commands, after = rest.rpartition(typed.COMMANDS)
+        return _words(head + mark, name) + copy + _words(commands, name) + after
     if not (reason or "").startswith(STOPPED):
         return _words(reason, name)
     head, mark, copy = reason.partition(COPY_HEAD)
@@ -789,17 +793,51 @@ def claude_plugin(data=None):
     return None, unknown
 
 
+def _claude_backup(path):
+    if os.path.exists(path) and not os.path.exists(path + ".cloakroom-backup"):
+        shutil.copy2(path, path + ".cloakroom-backup")
+
+
 def _claude_write(path, data):
-    """_write, keeping the file's permissions (settings may hold keys)."""
+    """_write, keeping the file's permissions (settings may hold keys), and the link where settings.json is one."""
+    path = os.path.realpath(path)
     mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else None
     _write(path, data)
     if mode is not None:
         os.chmod(path, mode)
 
 
+def _setting_note(path, entry=None):
+    """What Cloakroom did about attached.SETTING in this settings file; entry: note that instead. "ours": it was added here
+    (True), or added and taken back (False), so uninstall removes only that and the plugin never adds it twice. "say":
+    what the plugin still has to tell you ("on", "add"), "" once told."""
+    from . import config, store
+    note = config.private_dir() / "claude-setting.json"
+    try:
+        notes = json.loads(note.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        notes = {}
+    if entry is not None:
+        notes[path] = entry
+        store.write_atomic(note, json.dumps(notes).encode())
+    return notes.get(path, {})
+
+
+def claude_reads_attached():
+    """True when Claude Code's settings.json makes Claude read files attached with @ through its tools (attached.py)."""
+    from . import attached
+    try:
+        env = _claude_load(claude_settings()).get("env")
+    except (ValueError, OSError):
+        return False
+    return isinstance(env, dict) and attached.turned_on(env.get(attached.SETTING, ""))
+
+
 def install_claude(program):
-    """Our hooks into Claude Code's settings.json, other keys and hooks kept. Returns (path, changed). The first
-    change copies the file to settings.json.cloakroom-backup, which later runs never overwrite."""
+    """Our hooks into Claude Code's settings.json, and attached.SETTING in its env unless you set it yourself; other keys
+    and hooks kept. Returns (path, changed). The first change copies the file to settings.json.cloakroom-backup, which
+    later runs never overwrite."""
+    from . import attached
     path = claude_settings()
     data = _claude_load(path)
     new = _strip(json.loads(json.dumps(data)), _claude_ours)
@@ -808,15 +846,59 @@ def install_claude(program):
         group = {"matcher": matcher} if matcher else {}
         group["hooks"] = [{"type": "command", "command": claude_command(program, event), "timeout": timeout}]
         hooks.setdefault(name, []).append(group)
+    env = new.setdefault("env", {})
+    adds = isinstance(env, dict) and attached.SETTING not in env
+    if adds:
+        env[attached.SETTING] = "1"
     if new == data:
         return path, False
-    if os.path.exists(path) and not os.path.exists(path + ".cloakroom-backup"):
-        shutil.copy2(path, path + ".cloakroom-backup")
+    _claude_backup(path)
     _claude_write(path, new)
+    if adds:
+        _setting_note(path, {"ours": True, "say": ""})
     return path, True
 
 
+SETTING_ON = ("Cloakroom turned on a Claude Code setting: Claude now reads files you attach with @ with its own tool, so Cloakroom "
+              "masks them (a picture is read as text; paste it to show it). To undo: delete {setting} from {path}.")
+SETTING_ADD = ("Cloakroom couldn't change {path}. To have files you attach with @ masked, put \"{setting}\": \"1\" under "
+               "\"env\" there.")
+
+
+def plugin_reads_attached(tell):
+    """The plugin can't set a variable for Claude Code, so its first hook puts attached.SETTING in the user settings: once,
+    and only where it isn't set, there or in your shell. tell: return the line that says so, once."""
+    from . import attached, config, store
+    path = claude_settings()
+    note = _setting_note(path)
+    if "ours" in note and not (tell and note.get("say")) or not attached.known():
+        return ""
+    with store.locked(config.private_dir() / "claude-setting.lock", 2):
+        note = _setting_note(path)
+        if "ours" not in note and attached.SETTING not in os.environ:
+            try:
+                data = _claude_load(path)
+                env = data.setdefault("env", {})
+                if not isinstance(env, dict):
+                    raise ValueError("env is no object")
+                if attached.SETTING in env:
+                    return ""
+                env[attached.SETTING] = "1"
+                _setting_note(path, {"ours": True, "say": "on"})  # first: what can't be noted isn't done
+                _claude_backup(path)
+                _claude_write(path, data)
+                note = _setting_note(path)
+            except (OSError, ValueError):
+                note = _setting_note(path, {"say": note.get("say", "add")})
+        if not tell or not note.get("say"):
+            return ""
+        said = {"on": SETTING_ON, "add": SETTING_ADD}[note["say"]]
+        _setting_note(path, {**note, "say": ""})
+        return said.format(setting=attached.SETTING, path=path)
+
+
 def uninstall_claude():
+    from . import attached
     path = claude_settings()
     if not os.path.exists(path):
         return path
@@ -824,8 +906,16 @@ def uninstall_claude():
     new = _strip(json.loads(json.dumps(data)), _claude_ours)
     if data.get("hooks") and not new.get("hooks"):
         del new["hooks"]  # it held only ours
+    env = new.get("env")
+    note = _setting_note(path)
+    if note.get("ours") and isinstance(env, dict) and env.get(attached.SETTING) == "1":
+        del env[attached.SETTING]
+        if not env:
+            del new["env"]
     if new != data:
         _claude_write(path, new)
+    if note.get("ours"):
+        _setting_note(path, {"ours": False, "say": ""})
     return path
 
 
@@ -842,7 +932,9 @@ def claude_installed():
 def _install_claude(remove, force):
     """cloakroom install|uninstall claude."""
     if remove:
-        print(f"cloakroom: Claude Code hooks removed from {uninstall_claude()}")
+        reads = claude_reads_attached()
+        print(f"cloakroom: Claude Code hooks removed from {uninstall_claude()}"
+              + (", and its setting for files attached with @" if reads and not claude_reads_attached() else ""))
         return 0
     plugin, unknown = claude_plugin()
     if plugin and not force:
@@ -867,6 +959,8 @@ def _install_claude(remove, force):
         if os.path.exists(path + ".cloakroom-backup") else ""
     print(f"cloakroom: Claude Code hooks written to {path} (program: {program}){backup}.\n"
           "Claude Code runs them from its next start (type /exit, then claude).\n"
+          + ("Files you attach with @ are now read by Claude with its own tool, so Cloakroom masks them (Claude Code 2.1.299 "
+             "or later). A picture attached with @ is read as text; paste it to show it.\n" if claude_reads_attached() else "") +
           "To remove them: cloakroom uninstall claude")
     return 0
 

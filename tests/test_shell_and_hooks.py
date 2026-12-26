@@ -335,7 +335,9 @@ def test_start_hook_returns_at_once_when_service_down(monkeypatch, capsys):
 
 
 def test_prompt_with_only_names_passes(monkeypatch, capsys):
+    from conftest import strict_prompts
     from cloakroom import client
+    strict_prompts()  # 1.7.0: an email stops a message only with this on
     fake = {"Ask Sarah Klein about the invoice": [["PII_PERSON_1", "PERSON", "model"]],
             "Sarah Klein, sarah.klein@quillfeather.net": [["PII_PERSON_1", "PERSON", "model"], ["PII_EMAIL_1", "EMAIL", "email"]]}
     monkeypatch.setattr(client, "mask", lambda text, session: {"text": text, "masked": fake.get(text, []), "skipped": []})
@@ -345,7 +347,9 @@ def test_prompt_with_only_names_passes(monkeypatch, capsys):
 
 
 def test_pause_and_send_anyway(monkeypatch, capsys):
+    from conftest import strict_prompts
     from cloakroom import client, config, hook
+    strict_prompts()  # 1.7.0: an email stops a message only with this on
     monkeypatch.setattr(client, "mask", lambda text, session: {
         "text": text, "masked": [["PII_EMAIL_1", "EMAIL", "email"]] if "@" in text else [], "skipped": []})
     blocked = run_hook("prompt", {"session_id": "t", "prompt": "mail sarah.klein@quillfeather.net"}, monkeypatch, capsys)

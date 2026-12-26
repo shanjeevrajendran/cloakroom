@@ -129,6 +129,11 @@ class Handler(BaseHTTPRequestHandler):
                     with engine.time_limit(None if stop is None else stop - time.monotonic()):
                         kinds = engine.kinds_in(req["texts"], vault, self.server.mode, cfg["allow"], cfg["always"])
                     return self._send(200, {"kinds": sorted(kinds)})
+                if self.path == "/find":
+                    cfg = config.load()
+                    with engine.time_limit(None if stop is None else stop - time.monotonic()):
+                        found = engine.fresh(req["text"], self.server.mode, cfg["allow"], cfg["always"])
+                    return self._send(200, {"found": found})
                 if self.path == "/restore":
                     text, unknown = vault.restore(req["text"])
                     return self._send(200, {"text": text, "unknown": unknown})

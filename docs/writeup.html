@@ -97,7 +97,7 @@ DATABASE_URL=postgres://admin:PII_SECRET_1@10.0.4.12/prod</code></pre>
   <h2>How the real values go back</h2>
   <p>Masking alone breaks things. If Claude writes <code>Hi PII_PERSON_1,</code> into a reply draft, that’s useless to you.</p>
   <p>So the original values go into a vault: an encrypted file kept for the session. Its key sits in your system’s password store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). When Claude writes a file or runs a command that contains a placeholder, the hook swaps the real value back in, locally, just before the tool runs. The draft on your disk says <code>Hi Nadia Petrov,</code>. The model never saw the name.</p>
-  <p>Prompts are different. Claude Code lets a hook block a prompt but not rewrite it, so if you paste a key or an email straight into the chat, Cloakroom stops that prompt and tells you what it found. Put the detail in a file and ask Claude to read it instead, or start the prompt with <code>cr!</code> to send it as is.</p>
+  <p>Prompts are different. Claude Code lets a hook block a prompt but not rewrite it, so if you paste a key or a card number straight into the chat, Cloakroom stops that prompt once and tells you what it found. Put the detail in a file and ask Claude to read it instead, or send the prompt again to send it as is. Passwords in ordinary words, emails and addresses you type go through.</p>
 
   <h2>Fixing false alarms</h2>
   <p>A detector that masks too much gets switched off. Mine flagged <code>Order 4471</code> as an account number, which is harmless and gets in the way.</p>

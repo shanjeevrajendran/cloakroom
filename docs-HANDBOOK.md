@@ -79,12 +79,20 @@ Nothing changes in how you work. What you'll notice:
   value is put back on your machine before it runs.
 - **Short notices.** A line like `cloakroom: masked 2 PERSON, 1 EMAIL in Read output` tells you something was
   swapped. The first tool call of a session can wait a few seconds while the model loads.
-- **Blocked prompts.** If a prompt holds a key, an email, a phone, a card or an ID number, it is blocked (prompts
-  can't be rewritten). The message says what was found and where, lists what you can type, and ends with a safe copy
-  to send instead. Names alone, plain dates and one plain lowercase word go through. To get past a
-  block: send the safe copy, or put the data in a file and point Claude at it (both keep it masked), or start the prompt
-  with `cr!` to send it as it is, or type `cr: pause 10m` to pause prompt checks (`cr: resume` ends it). Files and command
-  output stay masked throughout, and Claude can't use these commands or change Cloakroom's settings.
+- **Typed messages.** Typed messages pause once for recognised high-risk secrets, cards and social security numbers.
+  The message says what it looks like and ends with a safe copy. To go on: send the same message again (within 10 minutes) to
+  send it as it is, or send the safe copy, or put the data in a file and ask Claude to read it (both keep it masked). `cr!` at
+  the start sends one message unchecked, and `cr: pause 10m` pauses prompt checks (`cr: resume` ends it). A value after a word
+  like "password" goes through with one line. Passwords in ordinary words, emails and addresses go through as they are, and a
+  name alone always did; `"strict_prompts": true` stops on those too. Files and command output stay masked throughout, and Claude
+  can't use these commands or change Cloakroom's settings.
+- **Files attached with `@`.** Claude reads them with its own tool, so they are masked: the plugin and `cloakroom install claude` turn
+  on a Claude Code setting for it (Claude Code 2.1.299 or later; `cloakroom doctor` shows whether it is on). Without that setting their text goes along with your message
+  and can't be masked, so a key or anything else private in one stops the message once. Ask Claude to read the file instead.
+- **`CLAUDE.md`.** Claude Code loads it, and files like it, into every conversation by itself, so Cloakroom can't mask it. When one
+  holds something that looks private, one line with your message says which file and line. The message still goes, and the line comes
+  back only when that file changes. Take the value out of the file, or in the terminal run `cloakroom proxy install claude`, which masks
+  it; Claude Code then turns Remote Control off.
 - **Edit.** Claude Code checks an edit's "find" text before Cloakroom sees it, so an edit whose find text holds a
   placeholder fails once. Claude is told to anchor on nearby text or rewrite the file, and usually recovers by
   itself.
@@ -163,6 +171,7 @@ are stored encrypted in `~/.cloakroom/rules.bin`; the `allow` list above stays y
 | allow | `config.json` `allow` | none | exact values, `re:<regex>` |
 | mask_all_dates | `config.json` | `false` | `true` masks every date, not only birth dates and dates in someone's record |
 | mask_own_username | `config.json` | `false` | `true` masks your own login name in home-folder paths too |
+| strict_prompts | `config.json` | `false` | `true` stops a typed message on everything private Cloakroom finds in it, as before 1.7.0; only `cr!` sends it |
 | allow_images | `config.json` | `false` | `true` lets pictures from Read through unchecked, with a warning (by default they are held back) |
 | port | `config.json` `port`, `CLOAKROOM_PORT` | `37787` | any free local port |
 | backend | `CLOAKROOM_BACKEND` | `auto` | `auto`, `torch`, `onnx` |
@@ -189,7 +198,7 @@ are stored encrypted in `~/.cloakroom/rules.bin`; the `allow` list above stays y
   few seconds longer. If the message says an older Cloakroom service could not be replaced, quit the program it names.
 - **Too much gets masked.** Mark it a false alarm on the dashboard, or run `cloakroom explain` on the file to see
   which rule fired and add an `allow` entry.
-- **A prompt keeps getting blocked.** Start it with `cr!`, or type `cr: pause 10m`. See section 4.
+- **A prompt keeps getting blocked.** Send it again, start it with `cr!`, or type `cr: pause 10m`. See section 4.
 - **Dashboard says "signed out".** The service restarted; run `cloakroom dashboard` again.
 - **Something got through.** Please open an issue with the kind of value (not the value itself) and where it
   appeared.

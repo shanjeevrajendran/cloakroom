@@ -387,6 +387,37 @@ def _merge(findings: list[rules.Finding]) -> list[rules.Finding]:
     return chosen
 
 
+_LABELS = {"keyed-secret", "keyed-password"}
+_RULE_IDS = {r[0] for r in rules.SECRET_RULES + rules.PII_RULES}
+
+
+def _whole(findings: list[rules.Finding]) -> list[rules.Finding]:
+    """A keyed secret wins an overlap (_merge), but it may be only the first piece of a value another rule knows from end
+    to end: "PRIVATE_KEY=-----BEGIN" and the rest of the key, "pin: 4111" and the rest of the card. Such a piece is
+    dropped for the longer match; where the two only overlap, the keyed one grows over both. For a value from a label any
+    rule's match counts. For one seen before, on your list or in a link, only a key format's does: an email rule reads
+    "password@host" of a link as an email."""
+    exact = sorted((f for f in findings if f.end > f.start and not f.keyed and f.source in _RULE_IDS), key=lambda f: f.start)
+    if not exact:
+        return findings
+    starts, ends = [f.start for f in exact], list(accumulate((f.end for f in exact), max))
+    out = []
+    for f in findings:
+        a, b, part = f.start, f.end, False
+        if f.keyed and f.kind == "SECRET" and b > a:
+            i = bisect_left(starts, b) - 1
+            while i >= 0 and ends[i] > f.start:
+                r = exact[i]
+                i -= 1
+                if r.end <= f.start or not (r.kind == "SECRET" or f.source in _LABELS):
+                    continue
+                part = part or r.start <= f.start and f.end <= r.end and (r.start, r.end) != (f.start, f.end)
+                a, b = min(a, r.start), max(b, r.end)
+        if not part:
+            out.append(f if (a, b) == (f.start, f.end) else rules.Finding(a, b, f.kind, f.source, f.keyed))
+    return out
+
+
 def _merge_slow(ranked: list[rules.Finding]) -> list[rules.Finding]:
     """_merge's rule, every finding against every kept one: for an empty finding, which the fast way can't place."""
     chosen: list[rules.Finding] = []
@@ -945,10 +976,10 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     if ocr:
         keep += [rules.Finding(m.start(), m.end(), "ACCOUNT", "ocr-digits") for m in OCR_DIGITS.finditer(text)
                  if not _covered(own, own_starts, m.start(), m.end())]
-    keep = _unmerge_runs(text, _drop_inner_words(text, keep))
+    keep = _whole(_unmerge_runs(text, _drop_inner_words(text, keep)))  # before _repeats: it looks for each piece again
     spread = [f for f in keep if f.source == "your-rule" or f.kind not in ("SECRET", "PASSWORD") or not _ordinary(f.value(text))
               or f.source != "known" and not in_sentence(text, f.start, f.end)]
-    return _merge(keep + _repeats(text, spread)), skipped
+    return _merge(_whole(keep + _repeats(text, spread))), skipped
 
 
 def _drop_inner_words(text: str, keep: list[rules.Finding]) -> list[rules.Finding]:
