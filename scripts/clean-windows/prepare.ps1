@@ -57,7 +57,7 @@ if (@(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.Name -like '*
 if ($Scenario -eq 'py') {  # python.org's installer refuses here (1603: this machine had the same Python before), so its files are put in place by hand
   $src = Get-ChildItem 'C:\hostedtoolcache\windows\Python.taken-away' -Directory | Where-Object { $_.Name -like '3.12.*' } | Select-Object -First 1
   $dst = "$env:ProgramFiles\Python312"
-  Copy-Item -Recurse (Join-Path $src.FullName 'x64') $dst
+  Copy-Item -Recurse (Join-Path $src.FullName 'x64') $dst -Exclude 'python3.exe'   # (a link to the old place)
   [Environment]::SetEnvironmentVariable('Path', "$dst\Scripts\;$dst\;" + [Environment]::GetEnvironmentVariable('Path', 'Machine'), 'Machine')
   Say "python in place: $(& "$dst\python.exe" --version)"
 }
