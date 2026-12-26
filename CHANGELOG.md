@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.7.0 (2026-12-25)
+## 1.7.0 (2026-12-26)
 - Typed messages pause once for recognised high-risk secrets, cards and social security numbers. That means live keys and tokens in a known format, private keys, a password inside a link or connection string, a card number, a US social security number, and what is on your always-mask list or was handed over with `cloakroom give`. Send the same message again within 10 minutes and it goes, and that value doesn't stop you again in this session. A second new secret still does.
 - Some typed values go through with one line that says what kind was sent: a value after a word like "password" or "token", a Google key, a login token (JWT), a payment test key, a passport number, an IBAN or a bank account number. The line never shows the value.
 - Everything else you type goes through without a word. The catch: **passwords in ordinary words, email addresses, phone numbers and home addresses you type now reach the AI.** A name alone always did. Files, command output and tool results are masked as before.
