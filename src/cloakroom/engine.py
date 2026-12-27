@@ -18,7 +18,7 @@ os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # the "Loading weigh
 from dataclasses import dataclass, field
 from itertools import accumulate
 
-from . import decode, rules, safe, winlibs
+from . import decode, keypieces, rules, safe, winlibs
 from .vault import Vault
 
 winlibs.add_dll_dirs()  # Windows: the VC++ runtime DLLs from msvc-runtime, before torch or onnxruntime load
@@ -928,7 +928,8 @@ def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
     """The reason a finding is not masked: on your allowlist, safe by its value (safe.reason), or safe where it
     stands (the checks above, in their order). Nothing when it is to be masked."""
     value = f.value(w.text)
-    why = "on your allowlist" if _allowed(value, allow) else safe.reason(value, f.kind, f.keyed)
+    judged = keypieces.as_judged(value) if f.source == "private-key" else value
+    why = "on your allowlist" if _allowed(value, allow) else safe.reason(judged, f.kind, f.keyed)
     for check in () if why else _CONTEXT_CHECKS:
         why = check(f, w)
         if why:

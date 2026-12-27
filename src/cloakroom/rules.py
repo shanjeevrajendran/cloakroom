@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import keypieces
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -230,6 +232,10 @@ def scan(text: str) -> list[Finding]:
                     continue
             out.append(Finding(start, end, kind, rule_id,
                                keyed=rule_id in _KEYED))
+    whole = [(f.start, f.end) for f in out if f.source == "private-key"]
+    for start, end in keypieces.spans(text):  # a key without its BEGIN line; the parts of a whole one are found already
+        if not any(a < end and start < b for a, b in whole):
+            out.append(Finding(start, end, "SECRET", "private-key"))
     return out + _csv_cells(text) + _finance(text)
 
 

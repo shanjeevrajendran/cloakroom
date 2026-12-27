@@ -40,9 +40,10 @@ Cloakroom can't check, the action is blocked rather than let through.
   Pictures, PDFs, files over 1 MB and anything after the 20th file aren't checked, and long files are checked by the rules without the
   model; a line says so when nothing else was found. A pause (`cr: pause 10m`) and `cr!` skip these files too. In a folder attached with
   `@`, only file names are sent.
-- A piece of a private key without its BEGIN line (`tail key.pem`, a read that starts in the middle): the rules don't recognise it. In
-  full mode the local model masks it in files and command output. **In rules-only mode it goes through**, and so it does in a message you
-  type, in both modes. A key that is cut off at the end is recognised since 1.7.0.
+- Lines from the middle of a private key, with nothing around them that says so: no BEGIN or END line, not the start of the key, no name
+  like `PRIVATE_KEY=` and no hidden value (`KEY=<redacted>`) right before them. They look like any other base64, such as a certificate or
+  a picture, so the rules leave them. **They go through in both modes**, in files, command output and messages you type: the local model
+  misses most lines of an RSA key. Since 1.7.0 a piece with one of those signs is masked, and a key cut off at either end is.
 - `CLAUDE.md` and the other instruction files in Claude Code: Claude Code puts them into every conversation by itself, and no hook can
   change them. **They are warned about, not masked.** Since 1.7.0 Cloakroom looks at them when a session starts and says once, with your
   message, which line of which file holds something private; it says so again only when that file changes. The message always goes.
