@@ -373,6 +373,9 @@ Checked 2026-11-01 against Codex CLI 0.166.0 and the Codex app.
 
 Checked against Cursor's command-line agent (`agent` 2026.10.22), Cursor's editor (3.27.22) and its hooks docs (https://cursor.com/docs/hooks).
 
+- **A piece of a private key without its BEGIN line can go through when a command prints it in parts:** Cloakroom hands long-running output to
+  the agent bit by bit, after a pause of a second or about 64 KB. Key lines whose only sign (the END line, the hidden value before them) is in
+  another part are then not recognised, in rules-only mode for certain. A key with its BEGIN line is kept whole.
 - **Tab completion isn't covered in the editor:** it has no hook, so Cursor's Tab model sees the open file as it is.
 - **@-mentioned files in the editor** aren't sent as attachments: the agent reads them and gets the masked copy.
 
