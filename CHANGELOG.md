@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1 (not released)
+
+- A message to another Claude session was refused because the local model took the session's address for an account number. Addresses of that form are no longer checked as private data.
+- A message, a search, a subagent's task or a connector call that was refused for what may be private data had no way out: `cr: allow` had nothing to release. Claude Code now asks you, and where no question shows, `cr: allow` lets that one call through. Keys, passwords, card and bank numbers that the fixed rules recognise, and private links, are still refused, and the message says so.
+
 ## 1.7.0 (2026-12-27)
 - Typed messages pause once for recognised high-risk secrets, cards and social security numbers. That means live keys and tokens in a known format, private keys, a password inside a link or connection string, a card number, a US social security number, and what is on your always-mask list or was handed over with `cloakroom give`. Send the same message again within 10 minutes and it goes, and that value doesn't stop you again in this session. A second new secret still does.
 - Some typed values go through with one line that says what kind was sent: a value after a word like "password" or "token", a Google key, a login token (JWT), a payment test key, a passport number, an IBAN or a bank account number. The line never shows the value.

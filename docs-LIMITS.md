@@ -96,6 +96,9 @@ Cloakroom can't check, the action is blocked rather than let through.
   many ordinary addresses with an id, a project or a search in them: it can't tell them from one that carries your data.
   When the address is all it found, you are asked, and `cr: allow` opens the page where no question shows. A long id
   read as an account number or a key is still refused, with no way to allow it: open that page yourself.
+- The model also takes harmless text in a message, a search, a subagent's task or a connector call for a name, a date or an
+  account number. From 1.7.1 you are asked about that, and `cr: allow` releases it. A private link there, and a key, a
+  password, a card or a bank number that the rules recognise, is refused with no way to allow it: send that yourself.
 - After an upgrade the first check replaces the background service, so it can take as long as a cold start. Cloakroom
   stops only a process it can prove is its own service. If it can't, checks fail closed and the message names the
   program to quit.

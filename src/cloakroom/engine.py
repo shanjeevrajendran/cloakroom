@@ -522,10 +522,12 @@ SEED_KINDS = KNOWN_KINDS | decode.HASH_ONLY
 # takes them for accounts, names or keys.
 _SESSION_ID = r"_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _CALL_ID = r"toolu_01[A-Za-z0-9]{22}"
+# where a message to another session goes: the session's address in the cloud, alone or with how it is reached in front
+_PLACE_ID = r"(?:bridge:)?(?:cse|session|chan|cmsg)_01[A-Za-z0-9]{22}"
 _TASK_ID = r"(?:[a-z][a-z0-9]{8}|a[0-9a-f]{16})"
 _TASK_PLACE = r"(?:(?<=<task-id>)|(?<=/tasks/))%s(?=</task-id>|\.output\b)"
-_APP_ID = re.compile(rf"(?<![A-Za-z0-9_])(?:local{_SESSION_ID}(?![\w-])|{_CALL_ID}(?!\w))|{_TASK_PLACE % _TASK_ID}")
-_APP_ID_VALUE = re.compile(rf"[^\w]*(?:(?:local)?{_SESSION_ID}|{_CALL_ID})")
+_APP_ID = re.compile(rf"(?<![A-Za-z0-9_])(?:local{_SESSION_ID}(?![\w-])|(?:{_CALL_ID}|{_PLACE_ID})(?!\w))|{_TASK_PLACE % _TASK_ID}")
+_APP_ID_VALUE = re.compile(rf"[^\w]*(?:(?:local)?{_SESSION_ID}|{_CALL_ID}|{_PLACE_ID})")
 _APP_ID_PART = re.compile(rf"[\W_]*(?:{_TASK_ID}|(?:local_)?[0-9a-f]{{4,12}}(?:-[0-9a-f]{{4,12}})*)-?")
 
 

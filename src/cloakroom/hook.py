@@ -1481,7 +1481,9 @@ def _restore_fields(data: dict, tool: str, args: dict, cwd: str, session: str, v
 
 
 def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None:
-    """Everything else may leave the machine (web, MCP, subagent prompts): never restore; deny real values."""
+    """Everything else may leave the machine (web, MCP, subagent prompts, messages): never restore. Real values are held
+    for your yes. A key, a password, a card or a bank number that the rules recognise in the call is refused, and so are
+    a private link and anything beside or inside a web address that is opened."""
     masked = {m[0]: m for part in egress.check_parts(tool, args)  # one entry per value, however many parts hold it
               for m in client.mask(json.dumps(part), session, roots=[cwd])["masked"]}.values()
     if masked:
@@ -1490,10 +1492,28 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
         if sites:
             return _page_hold(tool, args, sites)
         kinds, names = _summary([k for _, k, _ in masked] + inside), ", ".join(dict.fromkeys(p for p, _, _ in masked))
-        return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
-            f"Cloakroom: {tool} would send {kinds} off this machine{names and f' ({names})'}. Use the placeholders instead "
-            "of real values.")
+        what = f"{tool} would send {kinds} off this machine{names and f' ({names})'}"
+        if _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked) or _sure_secret(tool, args):
+            return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
+                f"Cloakroom: {what}. Use the placeholders instead of real values, or leave them out. This is a refusal, not "
+                "a hold: if it has to go out as it is, the user can send it themselves.")
+        _NOTE[0], _EXTRA["hold"] = f"outgoing: {kinds}", "outgoing"
+        return _hold(f"{tool}\0{json.dumps(args, sort_keys=True)}\0out",
+                     f"Cloakroom held this call: {what}. If that is a false alarm, or meant to go out, "
+                     f"{ALLOW_HOW.format(agent='Claude', what='call')} Claude: use the placeholders instead of real values; "
+                     "if none belongs there, ask the user, and don't change the call to get past this.",
+                     f"{tool}: would hold ({kinds})")
     return None
+
+
+_REFUSED_KINDS = {"SECRET", "PASSWORD", "CARD", "SSN", "IBAN", "BANK"}
+
+
+def _sure_secret(tool: str, args: dict) -> bool:
+    """The rules alone recognise a key, a password, a card or a bank number in the call: no guess of the model."""
+    cfg = config.load()
+    return any(kind in _REFUSED_KINDS for part in egress.check_parts(tool, args)
+               for _, _, kind, _ in engine.fresh(json.dumps(part), "rules", cfg["allow"], cfg["always"]))
 
 
 OPENS_PAGE = {"navigate", "browser_navigate", "preview_start"}  # browser tools that open the address in "url"
