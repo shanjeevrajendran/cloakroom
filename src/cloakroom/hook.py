@@ -1492,8 +1492,9 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
         if sites:
             return _page_hold(tool, args, sites)
         kinds, names = _summary([k for _, k, _ in masked] + inside), ", ".join(dict.fromkeys(p for p, _, _ in masked))
-        what = f"{tool} would send {kinds} off this machine{names and f' ({names})'}"
-        if _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked) or _sure_secret(tool, args):
+        what = (f"{tool} would send {kinds} off this machine{names and f' ({names})'}"
+                f"{_places(args, [m[0] for m in masked], session)}")
+        if tool in NEVER_ASKED or _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked) or _sure_secret(tool, args):
             return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
                 f"Cloakroom: {what}. Use the placeholders instead of real values, or leave them out. This is a refusal, not "
                 "a hold: if it has to go out as it is, the user can send it themselves.")
@@ -1504,6 +1505,25 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
                      "if none belongs there, ask the user, and don't change the call to get past this.",
                      f"{tool}: would hold ({kinds})")
     return None
+
+
+# Claude Code shows no question for this one and runs it when a hook asks (hooks reference, PreToolUse "ask" in auto mode)
+NEVER_ASKED = {"SubagentHandback"}
+
+
+def _places(args: dict, placeholders: list[str], session: str) -> str:
+    """Where in the call the values stand: the field's name and, in a longer text, the line. Never the value."""
+    vault, spots = handoff.vault_for(session), []
+    values = [v for v in (vault.by_placeholder.get(p) for p in placeholders) if v]
+    for field, value in args.items():
+        text = json.dumps(value)
+        name = f'"{field}"' if re.fullmatch(r"[A-Za-z_]{1,30}", field) and not any(v in field for v in values) else "a field"
+        for v in values:
+            at = text.find(v)
+            if at >= 0:
+                spots.append(name + (f" line {text.count(chr(92) + 'n', 0, at) + 1}" if chr(92) + "n" in text else ""))
+    spots = list(dict.fromkeys(spots))
+    return f", in {', '.join(spots[:4])}{' and more' if len(spots) > 4 else ''}" if spots else ""
 
 
 _REFUSED_KINDS = {"SECRET", "PASSWORD", "CARD", "SSN", "IBAN", "BANK"}

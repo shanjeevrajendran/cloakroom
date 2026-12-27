@@ -88,6 +88,21 @@ def test_it_asks_you(tool, args, model):
     assert verdict(tool, args) == "ask"  # remembered by now: the same question, not a refusal
 
 
+@pytest.mark.parametrize("mode", ["auto", None])
+def test_it_says_which_field_and_line(mode, model):
+    model[NUMBER] = "ACCOUNT"
+    said = pre("SendMessage", {"to": "worker", "message": f"done\n\nnumber {NUMBER}"}, mode)["permissionDecisionReason"]
+    assert "ACCOUNT x1" in said and '"message" line 3' in said and '"to"' not in said and NUMBER not in said
+    said = pre("mcp__crm__lookup", {NUMBER: "x", "q": NUMBER}, mode)["permissionDecisionReason"]
+    assert '"q"' in said and NUMBER not in said
+
+
+@pytest.mark.parametrize("mode", ["default", "auto", None])
+def test_a_subagents_report_is_refused_not_asked(mode, model):  # Claude Code runs it when a hook asks
+    model[NUMBER] = "ACCOUNT"
+    assert verdict("SubagentHandback", {"report": f"number {NUMBER}"}, mode) == "deny"
+
+
 @pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", None])
 @pytest.mark.parametrize("tool,args", CALLS, ids=[c[0] for c in CALLS])
 def test_where_no_question_shows_allow_releases_it_once(tool, args, mode, model):
