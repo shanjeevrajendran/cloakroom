@@ -32,6 +32,7 @@ def model(monkeypatch):
         return {"text": r.text, "mode": r.mode, "masked": r.masked, "skipped": r.skipped}
     monkeypatch.setattr(engine, "model_findings", found)
     monkeypatch.setattr(client, "mask", mask)
+    monkeypatch.setattr(client, "find", lambda text, session, seconds=None: engine.fresh(text, "full", always=config.load()["always"]))
     return marks
 
 

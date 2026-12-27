@@ -9,8 +9,8 @@ A few terms used below: hooks are small checks the agent runs before and after e
 personal data such as names, emails and addresses. MCP tools are add-ons that give the AI extra abilities, such as a
 browser. OCR reads text out of pictures.
 
-- **Hide:** hooks on every tool input and tool output run the detectors (a prompt with sensitive data is
-  blocked instead, since prompts can't be rewritten): pattern rules for secrets with
+- **Hide:** hooks on every tool input and tool output run the detectors (a typed message can't be
+  rewritten, so it pauses once for a recognised high-risk secret, a card or a social security number, and the rest goes through): pattern rules for secrets with
   known shapes (AWS, GitHub, Stripe, Slack, OpenAI, Google, JWTs, private keys, keyed passwords), checksummed PII
   (cards, IBANs, SSNs, US routing numbers next to a routing word), context rules (names next to emails, addresses,
   birth dates, home-directory usernames, bank account numbers next to an account word or a routing number),

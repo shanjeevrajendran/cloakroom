@@ -52,6 +52,8 @@ def test_a_stopped_prompts_key_does_not_stay_in_the_transcript(claude_home, monk
 
 
 def test_personal_data_in_a_stopped_prompt_goes_too_but_other_text_stays(claude_home, monkeypatch, capsys):
+    from conftest import strict_prompts
+    strict_prompts()  # 1.7.0: an email stops a message only with this on
     t = transcript(claude_home, "s1", f"mail {EMAIL} the report", f"later: {EMAIL} again, and notes")
     prompt(t, f"mail {EMAIL} the report", monkeypatch, capsys)
     text = t.read_text()

@@ -13,3 +13,7 @@ at a pinned revision; the model is not redistributed here and keeps its own lice
 
 The benchmark adapters in bench/adapters/ call other open-source tools that are fetched
 separately by bench/setup_competitors.sh; their code is not included in this repository.
+
+The word list in src/cloakroom/words.txt was generated for Cloakroom by counting single words in software
+documentation and source code, filtered against the web2 word list (Webster's Second International, 1934; its
+copyright has lapsed, according to its supplier), plus a few words added by hand.

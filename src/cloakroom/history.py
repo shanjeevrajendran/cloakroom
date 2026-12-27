@@ -66,7 +66,8 @@ def _clean_text(text: str, cfg: dict, known: dict, always: list, exact: dict | N
     hits = []
     if detect:
         hits, _ = engine.detect(text, "rules", cfg["allow"], always, known=known)
-        hits = [f for f in hits if f.kind in KINDS]
+        # what is remembered is what may go: one ordinary word read as a key once is not taken out of a saved chat
+        hits = [f for f in hits if f.kind in KINDS and (f.source == "your-rule" or engine.fits(f.kind, f.value(text)))]
     for f in sorted(hits, key=lambda f: f.start, reverse=True):
         text = text[:f.start] + f"[{f.kind} removed by Cloakroom]" + text[f.end:]
         tally[f.kind] = tally.get(f.kind, 0) + 1
@@ -214,8 +215,10 @@ def _stopped_values(session: str) -> dict[str, str]:
         names = set(_pending(session).read_text(encoding="utf-8").split())
     except OSError:
         return {}
-    by_ph = Vault(config.vault_path(session)).by_placeholder
-    return {by_ph[p]: p.split("_")[1] for p in names if p in by_ph and len(by_ph[p]) >= decode.KNOWN_MIN}
+    vault = Vault(config.vault_path(session))
+    by_ph = vault.by_placeholder
+    return {by_ph[p]: p.split("_")[1] for p in names if p in by_ph and len(by_ph[p]) >= decode.KNOWN_MIN
+            and not engine.stray_word(vault, p) and engine.remembered(vault, p)}
 
 
 def scrub_session(transcript, session: str, full: bool) -> tuple[dict, str]:

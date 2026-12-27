@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import keypieces
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -31,9 +33,17 @@ def _iban_ok(raw: str) -> bool:
     return int("".join(str(int(c, 36)) for c in s)) % 97 == 1
 
 
+# What follows the first line of a private key that is cut off before its END line: its header lines, then key lines for as
+# long as they go on (bare, or after a line number or a file name), with real line breaks, written-out ones or spaces.
+_BREAK = r"(?:\s|\\{1,4}[nr]){1,40}"
+_KEY_LINE = r"(?:[A-Za-z0-9+/=]{16,}|[^\n]{0,200}?[\s:|>-][A-Za-z0-9+/=]{40,})"
+_CUT_KEY = (r"(?:" + _BREAK + r"(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): [^\n\\]*)*" + _BREAK + _KEY_LINE
+            + r"(?:" + _BREAK + r"(?:" + _KEY_LINE + r"|[A-Za-z0-9+/=]+(?=[ \t]*(?:\n|\\{1,4}[nr]|$|\.\.))))*")
+
 # (id, kind, regex, group holding the value, validator)
 SECRET_RULES = [
-    ("private-key", "SECRET", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----", 0, None),
+    ("private-key", "SECRET", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]+?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|"
+     + _CUT_KEY + ")", 0, None),
     ("aws-key-id", "SECRET", r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b", 0, None),
     ("github-token", "SECRET", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b", 0, None),
     ("anthropic-key", "SECRET", r"\bsk-ant-[A-Za-z0-9_-]{20,}", 0, None),
@@ -222,6 +232,10 @@ def scan(text: str) -> list[Finding]:
                     continue
             out.append(Finding(start, end, kind, rule_id,
                                keyed=rule_id in _KEYED))
+    whole = [(f.start, f.end) for f in out if f.source == "private-key"]
+    for start, end in keypieces.spans(text):  # a key without its BEGIN line; the parts of a whole one are found already
+        if not any(a < end and start < b for a, b in whole):
+            out.append(Finding(start, end, "SECRET", "private-key"))
     return out + _csv_cells(text) + _finance(text)
 
 

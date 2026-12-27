@@ -1,13 +1,15 @@
 """1.6.2: what you read when a prompt is stopped (what was found and where, the commands you can type, then a safe copy),
 in every agent; one plain word taken for a password doesn't stop a prompt; the words "my account number" are not one.
-The model is a stand-in; every value is invented."""
+The model is a stand-in; every value is invented.
+1.7.0: this is the message you read with strict_prompts on, so the whole file runs with it (the new one: test_typed.py). A
+value remembered from earlier and a note of the app no longer stop a message, with strict_prompts on or off."""
 import io
 import json
 import re
 import sys
 
 import pytest
-from conftest import untag
+from conftest import strict_prompts, untag
 from test_app_notes import ACCOUNT, NOTE, PLAIN, blocked, prompt, remember
 from test_commit_check import KEY
 from test_false_alarms_162 import model, post  # noqa: F401  (model is a fixture)
@@ -21,10 +23,15 @@ What you can type:
   cr! <your message>   send this one message unchecked
   cr: pause 10m        stop checking your messages for 10 minutes (up to 240m)
   cr: resume           start checking them again
-Files and tool output are still checked while paused.
+Files Claude reads and tool output are still checked while paused; files attached with @ are not.
 (cr: allow is for a command Cloakroom held, not for a message.)
 """
 FILE = "Put the private part in a file and ask Claude to read it: Cloakroom masks it on the way in."
+
+
+@pytest.fixture(autouse=True)
+def strict_on(isolated_home):
+    strict_prompts()
 
 
 def message(found, last):
@@ -74,15 +81,13 @@ def test_the_same_message_in_every_agent(agent, monkeypatch, capsys):
     assert stop and untag(text) == want + "Claude, mail PII_EMAIL_1"  # your own words are never renamed
 
 
-def test_the_app_note_case_has_the_same_layout(number):
-    text = NOTE % f"The number is {ACCOUNT}." + "what happened?"
-    assert said(text) == message("1 account number, in a note the Claude app attached, not in your own words",
-                                 copy(text.replace(ACCOUNT, "PII_ACCOUNT_1")))
+def test_the_app_note_case_does_not_stop_you(number):
+    """1.7.0: before, your question stopped with "in a note the Claude app attached, not in your own words"."""
+    assert not blocked(NOTE % f"The number is {ACCOUNT}." + "what happened?")
 
 
 @pytest.mark.parametrize("text,where", [
     (f"it is {ACCOUNT}", ", in your own words."), (PLAIN + f"it is {ACCOUNT}", ", in your own words."),
-    (NOTE % ACCOUNT, ", in a note the Claude app attached, not in your own words."),
     (NOTE % ACCOUNT + f"it is {ACCOUNT}", ", in your own words and in a note the Claude app attached."),
     (f"it is {ACCOUNT}\n" + PLAIN, ", in your own words."),
     ("hello\n" + PLAIN + f"it is {ACCOUNT}", ", in your own words."),
@@ -190,7 +195,10 @@ def test_a_plain_word_does_not_stop_a_prompt(word, kind, model):  # noqa: F811
 @pytest.mark.parametrize("value", ["preferences1", "prefer-ences", "PREFERENCES", "prefer ences", "pre.ferences",
                                    "preferences!", "qmxtrovbakelwyzn"])  # the last: a 16-letter app password
 def test_anything_else_taken_for_a_password_still_stops_it(value, model):  # noqa: F811
+    """1.7.0: found in this message. Remembered from an earlier one, as this test had it, it stops nothing."""
     remember(value, kind="SECRET")
+    assert not blocked(f"open {value} please")
+    model[re.escape(value)] = "SECRET"
     assert blocked(f"open {value} please")
 
 
@@ -202,17 +210,18 @@ def test_a_remembered_word_does_not_hide_a_longer_password(found, model):  # noq
     text = post(f"login with {found} now")
     assert re.fullmatch(r"login with PII_SECRET_\d_\w{6} now", text), text
     if not found.isalpha():
-        assert blocked(f"login with {found} now")
+        assert blocked(f"login with {found} now")  # the model finds it in this message
 
 
 @pytest.mark.parametrize("token,stops", [
-    ("preferences1", True), ("2preferences", True), ("preferences!2024", True), ("preferences#x", True), ("Xpreferences", True),
-    ("preferences_v2", True), ("preferences.", False), ("(preferences)", False), ('"preferences"', False), ("preferences!", False),
+    ("larkspur1", True), ("2larkspur", True), ("larkspur!2024", True), ("larkspur#x", True), ("Xlarkspur", True),
+    ("larkspur_v2", True), ("preferences.", False), ("(preferences)", False), ('"preferences"', False), ("preferences!", False),
     ("settings/preferences.py", False), ("user-preferences", False), ("preferences-page", False), ("preferences:", False)])
 def test_a_remembered_word_with_more_attached(token, stops, model):  # noqa: F811
-    """The model sees nothing here: only what stands directly beside the word tells."""
-    remember("preferences", kind="SECRET")
-    assert blocked(f"open {token} now") is stops
+    """The model sees nothing here: only what stands directly beside the word tells. 1.7.0: such a token is masked in
+    output and stops no message; an ordinary word like preferences isn't remembered at all, so larkspur stands in."""
+    remember("preferences", "larkspur", kind="SECRET")
+    assert not blocked(f"open {token} now") and (post(f"open {token} now") != f"open {token} now") is stops
 
 
 def test_a_plain_word_is_no_cover_for_anything_else(number):
@@ -222,7 +231,7 @@ def test_a_plain_word_is_no_cover_for_anything_else(number):
 
 
 def test_a_plain_word_of_another_kind_still_stops_it(model):  # noqa: F811
-    remember("mgonzalez", kind="ACCOUNT")
+    model["mgonzalez"] = "ACCOUNT"  # 1.7.0: found in this message; remembered alone it stops nothing
     assert blocked("log in as mgonzalez")
 
 
@@ -244,16 +253,8 @@ def test_a_word_you_handed_over_still_stops_it(tmp_path, monkeypatch, model):  #
 def test_the_rules_alone_let_a_plain_word_through_too(monkeypatch):
     def down(*a, **k):
         raise client.Unavailable("down")
-    monkeypatch.setattr(client, "mask", down)
-    monkeypatch.setattr(hook.engine, "mask", lambda text, vault=None, **k: _marked(text, vault))
-    assert not blocked("open preferences") and blocked("open preferences1")
-
-
-def _marked(text, vault):
-    from cloakroom.engine import Result
-    word = text.split()[-1]
-    ph = vault.placeholder(word, "SECRET")
-    return Result(text.replace(word, ph), "rules", [(ph, "SECRET", "keyed-secret")])
+    monkeypatch.setattr(client, "mask", down)  # 1.7.0: the real rules, which no longer go through engine.mask here
+    assert not blocked("password" + ": preferences") and blocked("password" + ": preferences1")
 
 
 # --- the words "my account number" ---------------------------------------------------------------------------------
@@ -281,4 +282,4 @@ def test_nor_when_an_earlier_version_remembered_them(model):  # noqa: F811
                                    "my", "mgonzalez", "userid"])
 def test_a_value_beside_the_words_is_still_caught(value, model):  # noqa: F811
     model[rf"\b{value}\b"] = "ACCOUNT"
-    assert blocked(f"please check {value} for us") and value not in post(f"please check {value} for us")
+    assert blocked(f"please check {value} for us") and value not in untag(post(f"please check {value} for us"))  # a tag is random letters

@@ -185,7 +185,7 @@ def test_the_rest_of_the_call_is_still_checked(model):
 @pytest.mark.parametrize("value, kind, text", [
     ("gardener", "PERSON", "Ask gardener first.\nclean: yes\n"),  # "the gardener": a common noun (test_false_alarms_162)
     ("gardener", "PERSON", "Two gardeners came.\nclean: yes\n"),
-    ("landing.html", "URL", "landing.html exists: yes\nclean: yes\n"),
+    ("quillmere.net/landing", "URL", "quillmere.net/landing exists: yes\nclean: yes\n"),  # 1.7.0: was landing.html, see below
     ("Maya Ortiz", "PERSON", "Signed by Maya\nOrtiz today\nclean: yes\n"),
 ])
 def test_word_masked_earlier_is_masked_not_withheld(value, kind, text, model):
@@ -195,6 +195,14 @@ def test_word_masked_earlier_is_masked_not_withheld(value, kind, text, model):
     out = post(text)
     assert "withheld" not in out and "clean: yes" in out and value not in re.sub(r"\s+", " ", out)
     assert handoff.vault_for("t").restore(out)[0] == text  # a write-back gives the file its own text
+
+
+def test_a_file_name_taken_for_a_web_address_is_not_remembered(model):
+    """1.7.0: a web address needs a host, so a bare file name misread once is no longer masked in everything after."""
+    model["landing.html"] = "URL"
+    assert "landing.html" not in post("see landing.html here")
+    del model["landing.html"]
+    assert post("landing.html exists: yes\n") == "landing.html exists: yes\n"
 
 
 def test_spaced_out_name_is_still_withheld(model):

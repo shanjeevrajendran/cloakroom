@@ -13,6 +13,7 @@ DEFAULTS = {"mode": "full", "port": 37787,  # not 8787: Headroom's proxy default
             "codex_hold_long_running": False,  # Codex: hold servers and watchers (hook.py _long_hold)
             "egress": "off",  # "allowlist": a call to a site not in allowed_hosts is held (egress.py, hook.py _site_hold)
             "allowed_hosts": [],  # hosts you approve, or *.example.com; `cloakroom allow-host` edits it
+            "strict_prompts": False,  # true: a typed message stops on everything private, as before 1.7.0 (hook.py _judge)
             "scrub_transcript": True,
             "proxy_port": 0,  # `cloakroom proxy`: 0 = pick a free port once and keep it (proxy.json)
             "proxy_max_mb": 16,  # a request body bigger than this is refused, not sent (logged as denied)

@@ -1,11 +1,14 @@
 """1.6.2: an ordinary word after a key's name and a colon is masked where it stands at most. It is not looked for in
-everything after, and one an earlier build remembered stops spreading. Every value is invented."""
+everything after, and one an earlier build remembered stops spreading. Every value is invented.
+1.7.0: every test runs as installed and with strict_prompts on; a password after its label stops you only with it on."""
 import pytest
 from test_commit_check import KEY
 from test_false_alarms_162 import model  # noqa: F401  (a fixture)
 
 from cloakroom import config, engine, hook
 from cloakroom.vault import Vault
+
+pytestmark = pytest.mark.usefixtures("strict")
 
 WORD = "Larkspur"
 REAL = ["larkspur" + "7", "Lark" + "Spur", "lark" + "-spur!", KEY]
@@ -64,7 +67,7 @@ def test_with_a_digit_attached_it_is_still_masked_and_only_there(word):
     remember(word)
     out = output(f"{word} is on, use {word}22 now")
     assert out.startswith(f"{word} is on, use ") and f"{word}22" not in out
-    assert stopped(f"use {word}22 now")
+    assert not stopped(f"use {word}22 now")  # 1.7.0: a remembered value is no reason to stop a message
 
 
 @pytest.mark.parametrize("form", ["is {} on?", "is {}?", "**{}** is on", "({}) is on", "{} — is it on?", "open {}-page"])
@@ -73,9 +76,9 @@ def test_a_remembered_word_does_not_stop_a_prompt(form):
     assert not stopped(form.format(WORD))
 
 
-def test_a_capitalized_word_found_for_the_first_time_still_stops_you(model):  # noqa: F811
+def test_a_capitalized_word_found_for_the_first_time_still_stops_you(model, strict):  # noqa: F811
     model[rf"password is ({WORD})"] = "PASSWORD"
-    assert stopped(f"the password is {WORD}")
+    assert stopped(f"the password is {WORD}") is strict  # 1.7.0: only the model found it
 
 
 def test_in_a_prompt_a_sentence_does_not_stop_you():
@@ -83,12 +86,14 @@ def test_in_a_prompt_a_sentence_does_not_stop_you():
 
 
 @pytest.mark.parametrize("value", REAL, ids=range(4))
-def test_a_real_value_in_a_sentence_stops_a_prompt(value):
-    assert stopped(sentence(value))
+def test_a_real_value_in_a_sentence_stops_a_prompt(value, strict):
+    assert stopped(sentence(value)) is (strict or value == KEY)  # 1.7.0: a line, not a stop, for a value after a label
 
 
-def test_a_sentence_is_no_cover_for_a_password_line():
-    assert stopped(sentence(WORD) + "\n" + named("password", WORD))
+def test_a_sentence_is_no_cover_for_a_password_line(strict):
+    text = sentence(WORD) + "\n" + named("password", WORD)
+    assert stopped(text) is strict
+    assert strict or "looks like a password (line 2)" in hook.handle("prompt", {"session_id": "new", "cwd": ".", "prompt": text})["systemMessage"]
 
 
 @pytest.mark.parametrize("entry", [WORD, "re:(?<=token: )[A-Z][a-z]+"])
@@ -111,8 +116,8 @@ def test_a_note_of_the_app_with_the_word_does_not_stop_a_question(model):  # noq
 
 
 @pytest.mark.parametrize("value", [WORD, *REAL], ids=range(5))
-def test_in_a_prompt_a_password_line_still_stops_you(value):
-    assert stopped(named("password", value))
+def test_in_a_prompt_a_password_line_still_stops_you(value, strict):
+    assert stopped(named("password", value)) is (strict or value == KEY)
 
 
 @pytest.mark.parametrize("form", range(5))

@@ -18,7 +18,7 @@ os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # the "Loading weigh
 from dataclasses import dataclass, field
 from itertools import accumulate
 
-from . import decode, rules, safe, winlibs
+from . import decode, keypieces, rules, safe, winlibs
 from .vault import Vault
 
 winlibs.add_dll_dirs()  # Windows: the VC++ runtime DLLs from msvc-runtime, before torch or onnxruntime load
@@ -387,6 +387,37 @@ def _merge(findings: list[rules.Finding]) -> list[rules.Finding]:
     return chosen
 
 
+_LABELS = {"keyed-secret", "keyed-password"}
+_RULE_IDS = {r[0] for r in rules.SECRET_RULES + rules.PII_RULES}
+
+
+def _whole(findings: list[rules.Finding]) -> list[rules.Finding]:
+    """A keyed secret wins an overlap (_merge), but it may be only the first piece of a value another rule knows from end
+    to end: "PRIVATE_KEY=-----BEGIN" and the rest of the key, "pin: 4111" and the rest of the card. Such a piece is
+    dropped for the longer match; where the two only overlap, the keyed one grows over both. For a value from a label any
+    rule's match counts. For one seen before, on your list or in a link, only a key format's does: an email rule reads
+    "password@host" of a link as an email."""
+    exact = sorted((f for f in findings if f.end > f.start and not f.keyed and f.source in _RULE_IDS), key=lambda f: f.start)
+    if not exact:
+        return findings
+    starts, ends = [f.start for f in exact], list(accumulate((f.end for f in exact), max))
+    out = []
+    for f in findings:
+        a, b, part = f.start, f.end, False
+        if f.keyed and f.kind == "SECRET" and b > a:
+            i = bisect_left(starts, b) - 1
+            while i >= 0 and ends[i] > f.start:
+                r = exact[i]
+                i -= 1
+                if r.end <= f.start or not (r.kind == "SECRET" or f.source in _LABELS):
+                    continue
+                part = part or r.start <= f.start and f.end <= r.end and (r.start, r.end) != (f.start, f.end)
+                a, b = min(a, r.start), max(b, r.end)
+        if not part:
+            out.append(f if (a, b) == (f.start, f.end) else rules.Finding(a, b, f.kind, f.source, f.keyed))
+    return out
+
+
 def _merge_slow(ranked: list[rules.Finding]) -> list[rules.Finding]:
     """_merge's rule, every finding against every kept one: for an empty finding, which the fast way can't place."""
     chosen: list[rules.Finding] = []
@@ -544,6 +575,49 @@ def app_id(value: str, kind: str, text: str) -> bool:
     return bool(copies) and all(_app_id_copy(text, a, b) for a, b in copies)
 
 
+_WORDS: set[str] = set()  # words.txt, read at the first question
+
+
+def dictionary_word(value: str) -> bool:
+    """One ordinary word (words.txt: English and computing words of 8 to 15 letters; nothing shorter is looked for in
+    later text), as a sentence writes it: lowercase, with a first capital or in capitals, maybe with a full stop, a quote
+    or an 's. A name, an account name (mgonzalez) and random letters are not in the list."""
+    word = re.sub(r"['\u2019]s$", "", value.strip(" .,;:'\"`*()[]<>\u2018\u2019\u201c\u201d"))
+    if not (8 <= len(word) <= 15 and word.isalpha() and (word.islower() or word.isupper() or word[1:].islower())):
+        return False
+    if not _WORDS:
+        from importlib.resources import files
+        _WORDS.update(files(__package__).joinpath("words.txt").read_text(encoding="utf-8").split())
+    return word.lower() in _WORDS
+
+
+_WORD_KINDS = {"SECRET", "PASSWORD", "EMAIL", "ADDRESS", "ACCOUNT", "USERNAME", "URL"}
+_HOST = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/]|(?<![\w.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?=[/?#:])|"
+                   r"(?<![\w.-])(?:[a-z0-9-]+\.)+(?!(?:html?|md|txt|py|js|ts|tsx|jsx|json|ya?ml|toml|css|sh|csv|xml|pdf|png|jpe?g|svg|"
+                   r"log|lock|ini|cfg|go|rs|java|rb|php|sql|ipynb)(?!\w))[a-z]{2,24}(?![\w.-])|(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+
+
+def fits(kind: str, value: str) -> bool:
+    """The value has the shape of its kind, so it is worth remembering: an email has an @ and a dotted domain, a web
+    address has a host, and no ordinary word is a key, a password, an email, an address, an account or a link. A
+    detector can misread one word once; it must not follow you through every later text."""
+    if kind in _WORD_KINDS and dictionary_word(value):
+        return False
+    if kind == "EMAIL":
+        return re.search(r"[^\s@]@[^\s@]+\.[^\s@.]", value) is not None
+    return kind != "URL" or _HOST.search(value) is not None
+
+
+def remembered(vault: Vault, ph: str) -> bool:
+    """What the vault holds under this placeholder is looked for in later text. It stays in the vault either way, so its
+    placeholder is still restored. One you handed over (cloakroom give) is your decision. A copy derived from a known
+    value (a hash, a part) has another shape than its kind; only an ordinary word is none."""
+    kind, value = ph.split("_")[1], vault.by_placeholder.get(ph, "")
+    if ph in vault.given:
+        return True
+    return not (kind in _WORD_KINDS and dictionary_word(value)) if ph in vault.derived else fits(kind, value)
+
+
 def known_values(vault: Vault | None, always=()) -> dict[str, str]:
     """{value: kind} for the session's known secrets (vault values of the kinds above, not copies derived from one)
     and your exact always-mask values. Never logged."""
@@ -552,7 +626,8 @@ def known_values(vault: Vault | None, always=()) -> dict[str, str]:
         for ph, v in vault.by_placeholder.items():
             kind = ph.split("_")[1]
             if kind in SEED_KINDS and len(v) >= decode.KNOWN_MIN and ph not in vault.derived \
-                    and not _APP_ID_VALUE.fullmatch(v) and not ACCOUNT_WORDS.fullmatch(v) and not stray_word(vault, ph):
+                    and not _APP_ID_VALUE.fullmatch(v) and not ACCOUNT_WORDS.fullmatch(v) and not stray_word(vault, ph) \
+                    and remembered(vault, ph):
                 out[v] = kind
     for entry, kind in always:
         if not entry.startswith("re:") and len(entry) >= decode.KNOWN_MIN:
@@ -591,7 +666,7 @@ def attached(text: str, a: int, b: int) -> bool:
 def _stray(text: str, vault: Vault) -> list[rules.Finding]:
     """Remembered ordinary words with more attached to them."""
     return [rules.Finding(m.start(), m.end(), ph.split("_")[1], "known", keyed=True)
-            for ph, v in vault.by_placeholder.items() if len(v) >= decode.KNOWN_MIN and stray_word(vault, ph)
+            for ph, v in vault.by_placeholder.items() if len(v) >= decode.KNOWN_MIN and stray_word(vault, ph) and remembered(vault, ph)
             for m in re.finditer(re.escape(v), text) if attached(text, m.start(), m.end())]
 
 
@@ -627,13 +702,18 @@ def in_sentence(text: str, a: int, b: int) -> bool:
     return bool(re.search(r":[ \t]+$", text[max(0, a - 4):a]) and _SENTENCE.match(text, b))
 
 
+def _no_part(local: str) -> bool:
+    """The part of a known email before the @ says nothing on its own: your own login name, or an ordinary word."""
+    return _own_username(local) or dictionary_word(local)
+
+
 def _known(text: str, known: dict) -> list[rules.Finding]:
     """A known secret seen again: plain keeps its placeholder; an encoded, hashed or partial copy keeps the kind but
     gets a placeholder of its own (source known-<how>), so restoring it puts that exact text back. Keyed, so they win
     overlaps."""
     return [rules.Finding(a, b, known[v], "known" if how == "plain" else "known-" + how.split("-")[0].lower(),
                           keyed=True)
-            for a, b, v, how in decode.find_known(text, known) + decode.find_parts(text, known, _own_username)]
+            for a, b, v, how in decode.find_known(text, known) + decode.find_parts(text, known, _no_part)]
 
 
 def _logged(text: str, files: dict) -> list[rules.Finding]:
@@ -641,7 +721,7 @@ def _logged(text: str, files: dict) -> list[rules.Finding]:
     matches, keyed, so they are masked even where detection would miss them."""
     out = []
     for v, kind in files.items():
-        i = text.find(v)
+        i = text.find(v) if fits(kind, v) else -1
         while i >= 0:
             out.append(rules.Finding(i, i + len(v), kind, "file-log", keyed=True))
             i = text.find(v, i + len(v))
@@ -848,7 +928,8 @@ def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
     """The reason a finding is not masked: on your allowlist, safe by its value (safe.reason), or safe where it
     stands (the checks above, in their order). Nothing when it is to be masked."""
     value = f.value(w.text)
-    why = "on your allowlist" if _allowed(value, allow) else safe.reason(value, f.kind, f.keyed)
+    judged = keypieces.as_judged(value) if f.source == "private-key" else value
+    why = "on your allowlist" if _allowed(value, allow) else safe.reason(judged, f.kind, f.keyed)
     for check in () if why else _CONTEXT_CHECKS:
         why = check(f, w)
         if why:
@@ -896,10 +977,10 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     if ocr:
         keep += [rules.Finding(m.start(), m.end(), "ACCOUNT", "ocr-digits") for m in OCR_DIGITS.finditer(text)
                  if not _covered(own, own_starts, m.start(), m.end())]
-    keep = _unmerge_runs(text, _drop_inner_words(text, keep))
+    keep = _whole(_unmerge_runs(text, _drop_inner_words(text, keep)))  # before _repeats: it looks for each piece again
     spread = [f for f in keep if f.source == "your-rule" or f.kind not in ("SECRET", "PASSWORD") or not _ordinary(f.value(text))
               or f.source != "known" and not in_sentence(text, f.start, f.end)]
-    return _merge(keep + _repeats(text, spread)), skipped
+    return _merge(_whole(keep + _repeats(text, spread))), skipped
 
 
 def _drop_inner_words(text: str, keep: list[rules.Finding]) -> list[rules.Finding]:
@@ -1017,6 +1098,11 @@ def kinds_in(texts, vault: Vault | None, mode: str = "full", allow=(), always=()
     """The kinds of data found in any of the texts, each read alone. Nothing is stored."""
     known = known_values(vault, always)
     return {f.kind for t in texts for f in detect(t, mode, allow, always, known=known)[0]}
+
+
+def fresh(text: str, mode: str = "full", allow=(), always=()) -> list[tuple[int, int, str, str]]:
+    """(start, end, kind, source) for what the text itself shows, without anything remembered. Nothing is stored."""
+    return [(f.start, f.end, f.kind, f.source) for f in detect(text, mode, allow, always)[0]]
 
 
 def mask(text: str, vault: Vault | None = None, mode: str = "full", allow=(), always=(), ocr: bool = False,

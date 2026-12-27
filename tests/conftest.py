@@ -25,6 +25,21 @@ def isolated_home(tmp_path, monkeypatch):
     yield
 
 
+def strict_prompts():
+    """Turn strict_prompts on for this test: typed messages stop on everything private, as they did in 1.6.2."""
+    import json
+    from cloakroom import config
+    (config.private_dir() / "config.json").write_text(json.dumps({"strict_prompts": True}))
+
+
+@pytest.fixture(params=[False, True], ids=["default", "strict"])
+def strict(request, isolated_home):
+    """The test runs twice, as Cloakroom is installed and with strict_prompts on; which one it is."""
+    if request.param:
+        strict_prompts()
+    return request.param
+
+
 def _no_keychain(*a, **k):
     raise AssertionError("a test reached /usr/bin/security; fake crypto._security instead")
 

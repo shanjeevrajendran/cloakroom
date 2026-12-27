@@ -32,7 +32,7 @@ def run(agent, event, data, monkeypatch, capsys, session="sti"):
 
 
 def copy_of(reason):
-    return reason.split(", not the real values:\n", 1)[1]
+    return reason.split(", not the real values:\n", 1)[1].split("\n\nOther ways: ")[0]  # 1.7.0: the commands stand below it
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex", "gemini"])
@@ -40,8 +40,7 @@ def test_stop_message_gives_the_prompt_back_with_placeholders(agent, monkeypatch
     out = run(agent, "prompt", {"prompt": PROMPT}, monkeypatch, capsys)
     assert out["decision"] == ("deny" if agent == "gemini" else "block")
     assert KEY not in json.dumps(out) and EMAIL not in json.dumps(out)
-    assert out["reason"].startswith("Cloakroom stopped this message, so it wasn't sent.\n"  # in full: test_stop_message
-                                    "Found: 1 key or password, 1 email address, in your own words.\n")
+    assert out["reason"].startswith("Not sent: looks like a GitHub token. Send the same message again to send it as it is.\n")
     assert f"Or send this safe copy. {NAME[agent]} sees placeholders, not the real values:\n" in out["reason"]
     copy = copy_of(out["reason"])
     assert untag(copy) == "Mail PII_EMAIL_1 the deploy key PII_SECRET_1, thanks Claude"  # the copy is never renamed
@@ -73,6 +72,8 @@ def test_no_copy_when_a_value_was_not_swapped(monkeypatch, capsys):
     from cloakroom import client
     monkeypatch.setattr(client, "mask", lambda text, session, **k: {
         "text": text, "masked": [["PII_EMAIL_1_aaaaaa", "EMAIL", "email"]], "skipped": []})
+    from conftest import strict_prompts
+    strict_prompts()  # 1.7.0: an email stops a message only with this on
     out = run("claude", "prompt", {"prompt": f"mail {EMAIL}"}, monkeypatch, capsys)
     assert out["decision"] == "block" and EMAIL not in out["reason"] and "Or send" not in out["reason"]
 
@@ -84,7 +85,7 @@ def test_service_down_gives_the_advice_without_a_copy(monkeypatch, capsys):
         raise client.Unavailable("down")
     monkeypatch.setattr(client, "mask", down)
     out = run("claude", "prompt", {"prompt": PROMPT}, monkeypatch, capsys)
-    assert out["decision"] == "block" and out["reason"].endswith(hook.FILE_TIP) and KEY not in out["reason"]
+    assert out["decision"] == "block" and hook.FILE_TIP in out["reason"] and "Or send" not in out["reason"] and KEY not in out["reason"]
 
 
 def test_gemini_keeps_the_copy_when_there_is_a_system_message(monkeypatch, capsys):

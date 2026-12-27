@@ -40,7 +40,7 @@ Example result:
 
 ```
 ok   python: 3.14.7 on Darwin arm64
-ok   version: cloakroom 1.6.2
+ok   version: cloakroom 1.7.0
 ok   mode: full
 ok   vault key: OS secure store
 ...   model: loading (the first run downloads it once, about 1 GB; that can take a minute or two)
@@ -116,7 +116,7 @@ Antigravity, and editors not listed here: not supported. Cloakroom installs noth
 More in Known limits.
 
 ### Updating
-Claude Code: Claude Code updates the Cloakroom plugin, and the plugin then updates the cloakroom program the next time you start Claude Code. A plugin update comes out a few days after each new Cloakroom release. Claude Code only does this by itself if automatic updates are on for the place you added Cloakroom from (Claude Code calls it a marketplace). They’re on if you added Cloakroom from the plugin directory on claude.ai, and off otherwise. To switch them on:
+Claude Code: Claude Code updates the Cloakroom plugin, and the plugin then updates the cloakroom program the next time you start Claude Code. If you added Cloakroom from its own repository, as in the steps above, the plugin update is there as soon as a release is out. In the plugin directory on claude.ai it can come days later. Claude Code only does this by itself if automatic updates are on for the place you added Cloakroom from (Claude Code calls it a marketplace). They’re on if you added Cloakroom from the plugin directory on claude.ai, and off otherwise. To switch them on:
 - In Claude Code, type /plugin and press Enter.
 - Go to the Marketplaces tab and choose cloakroom.
 - Choose Enable auto-update.
@@ -130,8 +130,9 @@ Codex, Gemini CLI, Cursor, git commits, or a cloakroom you installed yourself: r
 
 ### Uninstall
 - In Claude Code: /plugin uninstall cloakroom@cloakroom.
+- Run cloakroom uninstall claude in a terminal, before you remove the program. It takes out what Cloakroom added to Claude Code’s settings: the setting for files attached with @, and the checks if you added them without the plugin.
 - Stop the service: cloakroom status shows if it runs; it stops when you log out, or end the python process listening on port 37787.
-- Remove the program, with whatever installed it: uv tool uninstall cloakroom or pipx uninstall cloakroom. If the plugin installed it without uv or pipx, it lives in ~/.cloakroom/venv and step 4 removes it.
+- Remove the program, with whatever installed it: uv tool uninstall cloakroom or pipx uninstall cloakroom. If the plugin installed it without uv or pipx, it lives in ~/.cloakroom/venv and step 5 removes it.
 - Delete ~/.cloakroom (config, encrypted vault, labels, rules, logs).
 - Delete the vault key: Keychain Access on macOS (search "cloakroom"), Credential Manager on Windows, or your Secret Service keyring on Linux.
 - Delete the downloaded model (about 1 GB): run hf cache delete (or huggingface-cli delete-cache) and pick perplexity-ai/PII-Tracer. Deleting only the models--perplexity-ai--PII-Tracer folder can leave the weights behind, since they may be stored as links to a shared folder.
@@ -309,7 +310,7 @@ Claude Code also saves every chat on your disk. A prompt Cloakroom stops is take
 It stops accidental exposure: secrets and personal data in files, logs and command output an agent reads while working. It is not a sandbox (a sealed-off space the AI can’t get out of). A prompt injection (hidden instructions in a file that steer the AI) is contained, not prevented. The agent only ever has placeholders. Secrets Cloakroom has seen are held on the way out, whatever tool carries them. And the agent can’t approve its own held call, switch Cloakroom off or add a hook. Out of scope: an AI taken over this way that is set on sneaking data out through its own encodings, or a value built a piece at a time; data you paste into prompts on purpose (prompts can be blocked, not rewritten); what other tools on your machine send elsewhere.
 
 #### Prompts
-Prompts can only be blocked, not masked. A blocked prompt never reaches the model. Claude Code writes it to the chat it saves on disk, and Cloakroom takes it out of the current session’s copy (see Stopped prompts leave the saved chat). Codex and Gemini keep it in their saved chats.
+Prompts can only be blocked, not masked. Typed messages pause once for recognised high-risk secrets, cards and social security numbers. Passwords in ordinary words, emails and addresses you type go through, and a name alone always did. A blocked prompt never reaches the model. Claude Code writes it to the chat it saves on disk, and Cloakroom takes it out of the current session’s copy (see Stopped prompts leave the saved chat). Codex and Gemini keep it in their saved chats.
 
 #### Failed commands
 In Claude Code, the error output of a tool call that fails goes through a hook step that can add notes but can’t change the text. So it can’t be masked and may reach the model with a key or personal value in it. Keep keys out of commands that print them.

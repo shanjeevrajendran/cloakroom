@@ -3,7 +3,8 @@
 Cloakroom is a privacy layer for Claude Code. Names, emails, phone numbers, addresses, API keys and other secrets
 in the files Claude reads and the commands it runs are swapped for placeholders such as `PII_PERSON_1` before the
 model sees them. When Claude writes a file or runs a command on your machine, the real values are put back
-locally. A prompt that contains a secret is blocked, with a hint for sending it anyway (`cr!`).
+locally. Typed messages pause once for recognised high-risk secrets, cards and social security numbers.
+Send the message again to send it as it is. Passwords in ordinary words, emails and addresses you type go through.
 
 Full documentation, benchmark results and source: https://github.com/shanjeevrajendran/cloakroom
 
@@ -51,6 +52,9 @@ and `cloakroom doctor` says so.
   else it fetches uv first, else a private virtual environment in `~/.cloakroom/venv`. Then it puts `~/.local/bin`
   on the PATH of new terminals (`uv tool update-shell`, `pipx ensurepath`, or the same profile line uv writes).
   Until that finishes, tool calls are held back.
+- **One Claude Code setting.** The first session adds `CLAUDE_CODE_DISABLE_FILE_MENTIONS` to `"env"` in your user settings
+  (`~/.claude/settings.json`), unless you set it yourself, and says so. Claude then reads files you attach with `@` with its own
+  tool, and Cloakroom masks them. Removing the plugin leaves that line: run `cloakroom uninstall claude`, or delete it.
 - **A local service** on `127.0.0.1` (port 37787) that keeps the model loaded between checks.
 
 ## The panel
@@ -69,9 +73,9 @@ Claude Code shows a small Cloakroom panel beside the chat; `/cloakroom-panel` op
 
 Everything runs on your machine. Cloakroom reads your prompts, the output of Claude's tool calls and the files
 Claude writes, so it can mask and restore values. It sends none of it anywhere; the details are below. To remove
-everything: `/plugin uninstall cloakroom`, uninstall the program (`uv tool uninstall cloakroom` or
-`pipx uninstall cloakroom`), delete `~/.cloakroom`, and delete the `cloakroom` / `vault-key` entry from your
-system's secure store. How masking works and what it does not protect against:
+everything: `/plugin uninstall cloakroom`, run `cloakroom uninstall claude` in your own terminal (it takes out the
+setting for `@` files), uninstall the program (`uv tool uninstall cloakroom` or `pipx uninstall cloakroom`),
+delete `~/.cloakroom`, and delete the `cloakroom` / `vault-key` entry from your system's secure store. How masking works and what it does not protect against:
 [How it works](https://github.com/shanjeevrajendran/cloakroom/blob/main/docs-HOW-IT-WORKS.md#threat-model).
 Security reports: [SECURITY.md](https://github.com/shanjeevrajendran/cloakroom/blob/main/SECURITY.md).
 
@@ -102,6 +106,6 @@ Security reports: [SECURITY.md](https://github.com/shanjeevrajendran/cloakroom/b
 
 Nothing needs to be installed first (on Mac and Linux, `curl` or `wget`, which almost every system has; else uv,
 pipx or Python 3.10+ with venv). About 1 GB on a Mac, up to about 4 GB elsewhere. To remove it: `/plugin uninstall cloakroom`,
-then `uv tool uninstall cloakroom` (or delete `~/.cloakroom`). Run these in your own terminal: Claude can't remove Cloakroom or approve its own held calls.
+then `cloakroom uninstall claude`, then `uv tool uninstall cloakroom` (or delete `~/.cloakroom`). Run these in your own terminal: Claude can't remove Cloakroom or approve its own held calls.
 
 License: Apache-2.0. Made by Shanjeev Rajendran.

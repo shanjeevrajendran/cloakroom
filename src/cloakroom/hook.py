@@ -16,7 +16,7 @@ import sys
 import time
 from urllib.parse import unquote_plus, urlsplit
 
-from . import client, config, crypto, decode, egress, engine, events, filelog, handoff, history, media, money, ownfolder, safe, shell
+from . import attached, client, config, crypto, decode, egress, engine, events, filelog, handoff, history, media, money, ownfolder, safe, shell, typed
 # The git commit and push check (gitcheck.py) and what one hook call notes down and how a call is held (hookcall.py)
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
@@ -43,7 +43,7 @@ What you can type:
   cr! <your message>   send this one message unchecked
   cr: pause 10m        stop checking your messages for 10 minutes (up to 240m)
   cr: resume           start checking them again
-Files and tool output are still checked while paused.
+Files Claude reads and tool output are still checked while paused; files attached with @ are not.
 (cr: allow is for a command Cloakroom held, not for a message.)
 """
 COPY_HEAD = "Or send this safe copy. Claude sees placeholders, not the real values:\n"
@@ -108,24 +108,18 @@ def _skip_message(session: str) -> str:
 PROMPT_OK = {"PERSON"}  # names you type yourself go through; Cloakroom can only block a prompt, not mask it
 
 
-def _goes_through(text: str, masked, vault: Vault | None) -> bool:
-    """Nothing found in a prompt (text: its masked copy) is a reason to stop it: names only, or one plain lowercase word
-    taken for a key or password ("preferences"). That word is still masked where a detector finds it. Not one with a digit,
-    a capital or a symbol beside it (the start of a password), nor one you told Cloakroom to mask or handed over
-    (cloakroom give)."""
-    def plain(ph, source):
-        word = vault.by_placeholder.get(ph, "")
-        return (engine.plain_word(word) and not any(engine.attached(text, *m.span()) for m in re.finditer(re.escape(ph), text))
-                and source != "your-rule" and ph not in vault.given and not engine._always(word, config.load()["always"]))
-    def of_a_sentence(ph):  # "the token: Word reads it once": a first capital is no reason there
-        at = [m.span() for m in re.finditer(re.escape(ph), text)] if ph else []
-        if not at or not engine.stray_word(vault, ph) or not all(engine.in_sentence(text, a, b) for a, b in at):
+def _strict_stops(text: str, found, given, always) -> bool:
+    """With strict_prompts on: one of these fresh finds (typed.Found-like: start, end, kind, source) is a reason to stop a
+    prompt. Names only are none, nor is one plain lowercase word taken for a key or password ("preferences") or a word of
+    a sentence ("the token: Word reads it once"). Not one with a digit, a capital or a symbol beside it (the start of a
+    password), nor one you told Cloakroom to mask or handed over (cloakroom give)."""
+    def ordinary(start, end, kind, source):
+        word = text[start:end]
+        if kind not in ("SECRET", "PASSWORD") or source == "your-rule" or word in given or any(word in f.value(text) for f in always):
             return False
-        word, always = vault.by_placeholder[ph], config.load()["always"]
-        typed = text.replace(ph, word)  # a rule of yours may need the words around it
-        return not any(word in f.value(typed) for f in engine._always(typed, always))
-    return all(k in PROMPT_OK or k in ("SECRET", "PASSWORD") and (plain(p, source) or of_a_sentence(p))
-               for p, k, source in masked)
+        return (engine.plain_word(word) and not engine.attached(text, start, end)
+                or engine._ordinary(word) and engine.in_sentence(text, start, end))
+    return any(kind not in PROMPT_OK and not ordinary(start, end, kind, source) for start, end, kind, source in found)
 
 
 def _pause_file():
@@ -294,7 +288,10 @@ def _long_hold(command: str) -> dict | None:
 
 def on_prompt(data: dict) -> dict | None:
     out = _on_prompt(data)
-    note = _install_note_once(data.get("session_id", "default")) or crypto.denial_notice()
+    note = (_install_note_once(data.get("session_id", "default")) or crypto.denial_notice() or _plugin_setting(data, True)
+            or _fewer_stops_note(data))
+    if _ACTION[0] != "paused" and (out or {}).get("decision") != "block":  # kept for the message that goes
+        note = " · ".join(filter(None, (note, _instructions(data, True))))
     if note:
         out = dict(out or {})
         out["systemMessage"] = note + (" · " + out["systemMessage"] if out.get("systemMessage") else "")
@@ -335,21 +332,108 @@ def _on_prompt(data: dict) -> dict | None:
     if left:
         _ACTION[0] = "paused"
         return {"systemMessage": f"cloakroom: prompt checks paused, {left} min left (cr: resume to turn them back on)"}
-    r = client.mask(prompt, data.get("session_id", "default"))
-    # A prompt holding only names passes; with an email, phone, card, key... beside them it is blocked as a whole
-    # (that is what a pasted customer list looks like), names included.
-    if _goes_through(r["text"], r["masked"], handoff.vault_for(data.get("session_id", "default")) if r["masked"] else None):
+    session = data.get("session_id", "default")
+    masked = client.mask(prompt, session)  # what it holds is remembered, so files and tool output with it are masked
+    strict = client.find(prompt, session) if config.load().get("strict_prompts") is True else None
+    return _judge(data, prompt, masked, strict)
+
+
+def _judge(data: dict, prompt: str, masked: dict | None, strict: list | None, no_copy: str = "") -> dict | None:
+    """Stop a prompt, let it through with a line, or let it through (typed.py). masked: its masked copy, None when the
+    service isn't answering. strict: with strict_prompts on, everything found in it now ((start, end, kind, source));
+    then any of it stops the prompt, and only cr! gets past, as before 1.7.0."""
+    session, cfg = data.get("session_id", "default"), config.load()
+    notes, end = typed.app_notes(prompt, session)
+
+    def in_a_note(f):
+        return any(a <= f[0] < b for a, b in notes)
+    found = typed.look(prompt, session, cfg)
+    note = [f for f in found if f.level == typed.STOP and in_a_note((f.start,))]
+    own = [f for f in found if not in_a_note((f.start,)) and not (strict is not None and f.level == typed.WARN)]
+    files = {}  # id of a find in a file you attached with @ -> (the file, the find)
+    if data.get("_cloakroom_agent", "claude") == "claude" and "@" in prompt:
+        yours = [f for f in attached.mentions(prompt, data.get("cwd") or os.getcwd()) if not in_a_note((f.at,))]
+        files = {id(f): (file, f) for file, f in attached.look(yours, session, cfg, _in_words)}
+    sure = typed.surely_yours(prompt, end)
+
+    def surely(f):
+        a, b = (files[id(f)][0].at,) * 2 if id(f) in files else (f.start, f.end)
+        return sure[0] <= a and b <= sure[1]
+    stops, words, again = typed.decide(own + [typed.as_word(f) for f in note] + [f for _, f in files.values()], surely, session,
+                                       str(data.get("prompt_id") or data.get("turn_id") or ""), resend=strict is None)
+    in_files, stops = [files[id(f)] for f in stops if id(f) in files], [f for f in stops if id(f) not in files]
+    went, words = [files[id(f)] for f in words if id(f) in files], [f for f in words if id(f) not in files]
+    fresh = [f for f in strict or () if not in_a_note(f)]
+    if stops or in_files or _strict_stops(prompt, fresh, set(handoff.values(session).values()), engine._always(prompt, cfg["always"])):
+        cut = notes + [(file.at, file.at + 1) for file in dict.fromkeys(file for file, _ in in_files)]  # the copy without that @
+        old_style = strict is not None and bool(stops or _strict_stops(prompt, fresh, (), ()))
+        return _stop(data, "".join(_outside(prompt, sorted(cut))), prompt, stops, in_files, masked, old_style, again, no_copy, end)
+    said = [typed.warning(typed.named(w, prompt, base), any(f.change for f in w), who) for w, base, who in (
+        ([f for f in words if not in_a_note((f.start,))], end, "your message"),
+        ([f for f in words if in_a_note((f.start,))], len(prompt), "a note the Claude app added")) if w]
+    said += [attached.lines_of(went)] if went else []
+    return {"systemMessage": " · ".join(said)} if said else None
+
+
+def _outside(text: str, spans: list[tuple[int, int]]) -> list[str]:
+    at = [0, *(x for span in spans for x in span), len(text)]
+    return [text[a:b] for a, b in zip(at[::2], at[1::2])]
+
+
+def _in_words(kinds: list[str]) -> str:
+    """ "1 key or password, 2 email addresses"."""
+    counts: dict = {}
+    for k in sorted(kinds, key=lambda k: list(KIND_WORDS).index(k) if k in KIND_WORDS else 99):
+        words = KIND_WORDS.get(k, (f"{k.lower()} value", f"{k.lower()} values"))
+        counts[words] = counts.get(words, 0) + 1
+    return ", ".join(f"{n} {words[n > 1]}" for words, n in counts.items())
+
+
+def _stop(data: dict, yours: str, prompt: str, stops: list, in_files: list, masked: dict | None, strict: bool, again: bool, no_copy: str,
+          end: int) -> dict | None:
+    """The answer that stops a prompt, its line in the log, and its values out of the session's transcript. yours: the
+    prompt without the app's own notes, which is what the safe copy repeats. in_files: what stops it in files attached
+    with @. strict: the message as it was before 1.7.0."""
+    session = data.get("session_id", "default")
+    if masked is not None and yours != prompt and not strict:
+        masked = client.mask(yours, session)
+    r = dict(masked or {"text": "", "masked": []})
+    if masked is None and strict:  # to say what was found; its placeholders are nobody's, so there is no copy
+        cfg = config.load()
+        only_rules = engine.mask(prompt, Vault(), "rules", cfg["allow"], cfg["always"])
+        r = {"text": only_rules.text, "masked": only_rules.masked}
+    if masked is not None:
+        vault = handoff.vault_for(session)
+        for f in stops:  # a value only typed.py's own rules know (a number after "ssn") is in the copy as it was typed
+            if f.value in r["text"]:
+                ph = vault.placeholder(f.value, f.kind)
+                r["text"] = r["text"].replace(f.value, ph)
+                r["masked"] = [*r["masked"], (ph, f.kind, "typed")]
+        ph_of = {f.value: vault.by_value.get(f.value, "") for f in stops}
+        if any(typed.still_in(r["text"], f.value) for f in [*stops, *(f for _, f in in_files)]):
+            no_copy = no_copy or "No safe copy: one value couldn't be replaced."
+    listed = r["masked"] if strict else [(ph_of[f.value] if masked is not None else "", f.kind, "") for f in stops]
+    listed = [*listed, *(("", f.kind, "") for _, f in in_files)]
+    _FOUND.extend((p, k) for p, k, _ in listed)
+    if _dry("prompt", f"would block: {_summary([k for _, k, _ in listed])}"):
         return None
-    _FOUND.extend((p, k) for p, k, _ in r["masked"])
-    kinds = _summary([k for _, k, _ in r["masked"]])
-    if _dry("prompt", f"would block: {kinds}"):
-        return None
-    out = {"decision": "block", "reason": _stop_reason(r)}
+    if strict:
+        reason = _stop_reason(r, no_copy) + (f"\n\nAlso {attached.stop_line(in_files)}. {attached.TIP}" if in_files else "")
+    else:
+        if not no_copy and not r["text"].strip():
+            no_copy = "No safe copy."
+        if len(r["text"]) > COPY_MAX:
+            no_copy = "Too long for a safe copy."
+        what = [f"looks like {typed.named(stops, prompt, end)}"] if stops else []
+        what += [f"{attached.stop_line(in_files)}. {attached.TIP[:-1]}"] if in_files else []
+        reason = typed.stop_reason(", and ".join(what), again, r["text"].strip("\n"), f"{no_copy} {FILE_TIP}" if no_copy else "")
+    out = {"decision": "block", "reason": reason}
     # the transcript may already hold the text, or get it just after this hook: scrub now and at the next stop and end
-    stopped = [p for p, k, _ in r["masked"] if k not in PROMPT_OK]
     try:
-        history.mark_stopped(data.get("session_id", "default"), stopped)
-        line = _scrub(data, full=False)
+        line = ""
+        if masked is not None:
+            history.mark_stopped(session, [p for p, k, _ in listed if p and k not in PROMPT_OK])
+            line = _scrub(data, full=False)
     except Exception:
         line = ""  # the prompt is stopped either way; the session end tries again
     return {**out, "systemMessage": line} if line else out
@@ -382,6 +466,7 @@ def on_scrub(data: dict) -> dict | None:
     line = _scrub(data, full=end)
     if end:
         history.clear_stopped(data.get("session_id", "default"))
+        typed.forget(data.get("session_id", "default"))
     return {"systemMessage": line} if line else None
 
 
@@ -389,11 +474,7 @@ def _stop_reason(r: dict, no_copy: str = "") -> str:
     """What you read when a prompt is stopped: what was found and where, what you can type, then your prompt back with
     placeholders the session's vault holds, so the agent's later use of them is restored locally like any masked value.
     Without a copy (no_copy, too long, or a value that got no placeholder): why, and the advice to use a file."""
-    counts: dict = {}
-    for _, k in sorted({(p, k) for p, k, _ in r["masked"]}, key=lambda f: list(KIND_WORDS).index(f[1]) if f[1] in KIND_WORDS else 99):
-        words = KIND_WORDS.get(k, (f"{k.lower()} value", f"{k.lower()} values"))
-        counts[words] = counts.get(words, 0) + 1
-    found = ", ".join(f"{n} {words[n > 1]}" for words, n in counts.items())
+    found = _in_words([k for _, k in {(p, k) for p, k, _ in r["masked"]}])
     copy = r.get("text", "")
     if not all(p and p in copy for p, _, _ in r["masked"]):  # every value must have become a placeholder
         no_copy = no_copy or "No safe copy: one value couldn't be replaced."
@@ -492,6 +573,8 @@ def _convert_pictures(data: dict, raw, roots: list[str], view: bool, converted: 
 
 def _mask_strings(raw, session: str, converted: str, roots: list[str], read: str, kinds: list, commits=()):
     """Mask every string in the tool result; kinds and _FOUND get what was found. Returns (new value, changed)."""
+    token = _own_token()
+
     def fn(s):
         if len(s) < 4:
             return s
@@ -499,6 +582,10 @@ def _mask_strings(raw, session: str, converted: str, roots: list[str], read: str
                         **({"commits": commits} if commits else {}))
         kinds.extend(k for _, k, _ in r["masked"])
         _FOUND.extend((p, k) for p, k, _ in r["masked"])
+        if token and token in r["text"]:
+            kinds.append("SECRET")
+            _FOUND.append(("", "SECRET"))
+            return r["text"].replace(token, OWN_TOKEN)
         return r["text"]
     return _strings(raw, fn)
 
@@ -535,7 +622,7 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
     # dates are left out: a fragment like "Oct 11 12:16" repeats harmlessly across a file listing or a log
     vault = Vault(config.vault_path(session))
     known = {v: ph.split("_")[1] for ph, v in vault.by_placeholder.items()
-             if "_DATE_" not in ph and not engine.stray_word(vault, ph)
+             if "_DATE_" not in ph and not engine.stray_word(vault, ph) and engine.remembered(vault, ph)
              and not engine.code_fragment(vault, ph)}  # pieces of it stand in most source files
     # in the output as typed, a 10-character run counts for keys and numbers (head, cut); an email's or a name's run
     # sits in plain text the engine already judged ("sam.x@quillmere.net" known, "sam.x@example.com" shown)
@@ -689,6 +776,41 @@ def _touches_home(tool: str, args: dict, cwd: str = "") -> bool:
     return False
 
 
+READ_DENY = ("Cloakroom: its own files (~/.cloakroom) hold the token and the encrypted values behind the placeholders, so Claude "
+             "can't open them. Its settings and logs can be read: config.json, pause.json, hook.log, serve.log, dry-run.log.")
+_PATH_FIELD = re.compile(r"(?i)path|file|dir|uri|folder|notebook")
+_NAMES_ONLY = {"Glob", "LS"}  # they list names, as ls may in a shell
+
+
+def _reads_home(tool: str, args: dict, cwd: str) -> bool:
+    """A tool other than the shell would open one of Cloakroom's own files: any field that names a path counts, so other
+    servers' file tools do too. Its logs and settings may be read (ownfolder.py), as from the shell."""
+    if tool in SHELL_TOOLS or tool in WRITE_TOOLS or tool in _NAMES_ONLY:
+        return False
+
+    def paths(value, named=False):
+        if isinstance(value, dict):
+            return [p for k, v in value.items() for p in paths(v, bool(_PATH_FIELD.search(str(k))))]
+        if isinstance(value, list):
+            return [p for v in value for p in paths(v, named)]
+        return [re.sub(r"^file://(?:localhost)?", "", value)] if named and isinstance(value, str) and 0 < len(value) < 4096 else []
+    if tool == "Grep" and ownfolder.named(str(args.get("glob") or "")):
+        return True
+    return any("\0" not in p and not ownfolder._readable(p, cwd) for p in paths(args))
+
+
+OWN_TOKEN = "[Cloakroom's own token]"
+
+
+def _own_token() -> str:
+    """The service's token, to take out of what a search from a folder above ~/.cloakroom prints. "" when there is none."""
+    try:
+        token = (config.HOME / "token").read_text().strip()
+    except OSError:
+        return ""
+    return token if len(token) >= 20 else ""
+
+
 KEY_DENY = ("Cloakroom: its vault key in your Keychain is read only by Cloakroom: it unlocks the real values behind "
             "the placeholders. Claude can't read it.")
 # Anywhere in the command (bash -c, $(...), a pipe into `security -i`): Apple's security tool with a read of
@@ -711,7 +833,7 @@ SELF_DENY = ("Cloakroom: approving a held call, approving a site, or switching C
 _Q = r"""['"]?\s*,?\s*['"]?"""
 _SELF_CLI = re.compile(
     r"(?i)(?:^|[\s/'\"`(;|&=,\[])cloakroom(?:\.exe)?" + _Q +
-    r"(?:allow(?![\w-])|allow-host(?!\s+--list)|uninstall\b|proxy" + _Q + r"uninstall\b)"
+    r"(?:allow(?![\w-])|allow-host(?!\s+--list)|uninstall\b|proxy" + _Q + r"uninstall\b|hook" + _Q + r"prompt\b)"
     r"|\b(?:claude\s+plugins?|gemini\s+extensions?)\s+(?:disable|uninstall|remove|rm)\b[^;&|\n]*\bcloakroom"
     r"|\b(?:pip[\d.]*|pipx|uv\s+(?:tool|pip)|brew)\s+(?:uninstall|remove|rm)\b[^;&|\n]*(?<![\w-])cloakroom(?![\w-])"
     r"|\b(?:import|from)\s+cloakroom\b[^\n]*\b(?:_arm_held|_write_held|set_allowed_hosts|uninstall)")
@@ -877,15 +999,53 @@ _READERS = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg
             "file", "bat", "git", "cloakroom", "code", "open", "test", "[", "shasum", "sha256sum", "md5", "cd"}
 
 
+_FILTERS = _READERS | {"sort", "uniq", "cut", "tr", "echo", "printf", "true", "column"}
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+
+
+def _segments(command: str) -> list[str]:
+    """The commands of a line, split at | ; && and line ends, but not inside a quoted pattern ('pre|post'). Where the
+    quotes can't be read for certain, split there too: that holds more, never less."""
+    quoted = [m.group() for m in _QUOTED.finditer(command)]
+    rest = _QUOTED.sub("", command)
+    if any(x in command for x in ("\\'", '\\"', "$'", "<<")) or "'" in rest or '"' in rest \
+            or any("\n" in q or q[0] == '"' and ("$(" in q or "`" in q) for q in quoted):
+        return _SEGMENTS.split(command)
+    blank = _QUOTED.sub(lambda m: "_" * len(m.group()), command)
+    ends = [m.span() for m in _SEGMENTS.finditer(blank)]
+    return [command[a:b] for a, b in zip([0, *(e for _, e in ends)], [*(b for b, _ in ends), len(command)])]
+
+
+def _only_finds(command: str) -> bool:
+    """A find that only lists: no action that runs, writes or deletes, nothing the shell still fills in, and only
+    readers and text filters beside it (find | xargs rm deletes)."""
+    bare = _QUOTED.sub("", command)
+    if "$(" in command or "`" in command or re.search(r"(?<![&>])&(?![&>])", bare):
+        return False
+    for seg in _segments(command):
+        words = seg.split()
+        if not words:
+            continue
+        if os.path.basename(words[0]) != "find":
+            if os.path.basename(words[0]) not in _FILTERS:
+                return False
+            continue
+        plain = [re.sub(r"['\"\\]", "", w) for w in words]
+        if any(re.match(r"-(?:exec|ok|delete|fprint|fls)", w) or "{" in w.replace("${HOME}", "")
+               or "$" in re.sub(r"^\$(?:HOME\b|\{HOME\})", "", w) for w in plain):
+            return False
+    return True
+
+
 def _shell_writes(command: str, cwd: str, paths: list[str]) -> bool:
     """The command writes, copies over, moves or deletes one of paths (a reader like cat, jq or git doesn't)."""
     if {filelog.norm(t.strip("\"'"), cwd) for t in _REDIRECT.findall(command)} & set(paths):
         return True
-    for seg in _SEGMENTS.split(command):
+    for seg in _segments(command):
         words = [w.strip("\"'") for w in seg.split()]
         first = os.path.basename(words[0]) if words else ""
-        if not words or first in _READERS or (first == "sed" and not any(w.startswith(("-i", "--in-place"))
-                                                                         for w in words)):
+        if not words or first in _READERS or (first == "find" and _only_finds(command)) \
+                or (first == "sed" and not any(w.startswith(("-i", "--in-place")) for w in words)):
             continue
         if any(filelog.norm(w, cwd) in paths for w in words[1:] if w):
             return True
@@ -1141,6 +1301,9 @@ def on_pre(data: dict) -> dict | None:
     tool, args, session = data.get("tool_name", ""), data.get("tool_input") or {}, data.get("session_id", "default")
     cwd = data.get("cwd") or os.getcwd()
     is_cursor = data.get("_cloakroom_agent") == "cursor"
+    file = args.get("file_path") or data.get("file_path") or ""  # Cursor's beforeReadFile names it outside the input
+    if not (is_cursor and file and _cursor_copy(str(file))) and _reads_home(tool, {**args, "file_path": file}, cwd):
+        return _deny(READ_DENY)
     if is_cursor:
         done, early = _cursor_pre(data)
         if done:
@@ -1155,6 +1318,12 @@ def on_pre(data: dict) -> dict | None:
         from . import cursor as cursor_mod
         return cursor_mod.wrap(data, out)
     return out
+
+
+def _cursor_copy(path: str) -> bool:
+    """One of the masked copies Cloakroom keeps in its own folder for Cursor to read."""
+    from . import cursor
+    return cursor._in_copies(path)
 
 
 CURSOR_TOOLS = {"Bash", "Write", "Edit", "Grep", "Delete", "Task"}  # Cursor tools the checks below know
@@ -1448,6 +1617,55 @@ def _install_note_once(session: str) -> str | None:
     return note
 
 
+FEWER_STOPS = ("Cloakroom 1.7.0 stops fewer messages: only recognised keys, passwords in links, cards and social security numbers, "
+               "once each. To stop on everything private as before, put \"strict_prompts\": true in ~/.cloakroom/config.json.")
+
+
+def _fewer_stops_flag():
+    return config.private_dir() / "fewer-stops.noted"
+
+
+def _new_install():
+    """Before the first hook ever writes the log: someone who starts with 1.7.0 has no change to hear about."""
+    if not (config.HOME / "hook.log").exists():
+        _fewer_stops_flag().touch(mode=0o600)
+
+
+def _fewer_stops_note(data: dict) -> str | None:
+    """Told once, on the first message after the upgrade. Cursor shows no such line, so it doesn't use it up."""
+    if data.get("_cloakroom_agent") == "cursor" or _fewer_stops_flag().exists():
+        return None
+    _fewer_stops_flag().touch(mode=0o600)
+    return None if config.load().get("strict_prompts") is True else FEWER_STOPS
+
+
+def _plugin_setting(data: dict, tell: bool = False) -> str:
+    """The plugin makes Claude read files attached with @ through its tools (agents.py). Told with a message: at a start,
+    Claude Code may show another plugin's line only. Whatever goes wrong here, the hook goes on; the files are then
+    checked as they are attached."""
+    if data.get("_cloakroom_agent", "claude") != "claude" or not _hooks_installed() or os.environ.get("CLOAKROOM_DRY_RUN"):
+        return ""
+    try:
+        from . import agents
+        return agents.plugin_reads_attached(tell)
+    except Exception:
+        return ""
+
+
+def _instructions(data: dict, tell: bool = False) -> str:
+    """CLAUDE.md and the like, which Claude Code loads by itself (instructions.py): looked at when a session starts, told
+    with a message, as above. Whatever goes wrong here, the message goes on."""
+    if data.get("_cloakroom_agent", "claude") != "claude" or os.environ.get("CLOAKROOM_DRY_RUN"):
+        return ""
+    try:
+        from . import instructions
+        root = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
+        return instructions.check(root, data.get("session_id", "default"), config.load(), tell)
+    except Exception as e:
+        _EXTRA["instructions"] = type(e).__name__
+        return ""
+
+
 def on_start(data: dict) -> dict | None:
     """Session start: a log line (version, mode, hooks installed), then warm the service so the first tool call
     isn't blocked while the model loads."""
@@ -1457,6 +1675,9 @@ def on_start(data: dict) -> dict | None:
     if data.get("_cloakroom_agent") == "cursor":
         from . import cursor
         cursor.sweep()
+    typed.sweep()
+    _plugin_setting(data)
+    _instructions(data)
     note = _install_note(cfg) or crypto.denial_notice()
     if note:
         return {"systemMessage": note}
@@ -1498,18 +1719,21 @@ def _prompt_rules_only(data: dict, why: str) -> dict:
     """The service can't check this prompt: run the rules in-process (no model, no service) so a pasted key or card
     is still blocked, and otherwise let the prompt through with a warning instead of locking the user out."""
     try:
-        cfg = config.load()
-        vault = Vault()
-        r = engine.mask(data.get("prompt", ""), vault, mode="rules", allow=cfg["allow"], always=cfg["always"])
+        cfg, prompt = config.load(), data.get("prompt", "")
+        strict = None
+        if cfg.get("strict_prompts") is True:
+            strict = [(f.start, f.end, f.kind, f.source) for f in engine.detect(prompt, "rules", cfg["allow"], cfg["always"])[0]]
+        # no copy here: this runs without the service, whose copy of the session's vault would miss these values
+        out = _judge(data, prompt, None, strict, "No safe copy: Cloakroom's full check isn't answering, only its rules ran.")
     except Exception:
         return fail_closed("prompt", why, data)
-    if not _goes_through(r.text, r.masked, vault):
-        _FOUND.extend((p, k) for p, k, _ in r.masked)
-        # no copy here: this runs without the service, whose copy of the session's vault would miss these values
-        return {"decision": "block", "reason": _stop_reason({"text": r.text, "masked": r.masked}, "No safe copy: "
-                                                            "Cloakroom's full check isn't answering, only its rules ran.")}
+    if out and out.get("decision"):
+        return out
     _skip("model", "model check", say=False)  # the warning below already says so, on every such prompt
-    return fail_closed("prompt", f"{why}; checked with rules only", data)
+    answer = fail_closed("prompt", f"{why}; checked with rules only", data)
+    if out:
+        answer["systemMessage"] = f"{out['systemMessage']} · {answer['systemMessage']}"
+    return answer
 
 
 def _model_fallback(event: str, data: dict):
@@ -1544,6 +1768,7 @@ def _handle(event: str, data: dict) -> dict | None:
                    and data.get("_cloakroom_agent", "claude") == "claude")
     t0 = time.perf_counter()
     try:
+        _new_install()
         handoff.note_session(str(data.get("session_id", "default")), data.get("cwd") or os.getcwd())
         _model_fallback(event, data)
         out = HANDLERS[event](data)

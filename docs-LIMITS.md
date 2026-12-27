@@ -6,32 +6,63 @@ action, or "tool call". "Held back" or "withheld" means the AI doesn't get that 
 Cloakroom can't check, the action is blocked rather than let through.
 
 - Prompts can only be blocked, not masked (Claude Code's prompt hook, UserPromptSubmit, can't rewrite a prompt). A blocked prompt never reaches the
-  model, but Claude Code keeps it in its local session records on disk. The stop message says what was
-  found and where (your own words or a note the app attached), lists the commands you can type, and gives the prompt
-  back with placeholders to send instead; the session keeps their real values, so they are restored like any other
-  placeholder. No copy is given when the prompt is over 10,000 characters (no agent
-  limits a stop message, but Claude Code and Codex cap their other hook text near that size), or when the
-  local service isn't answering and the rules check the prompt on their own: the message then says why and
-  gives the advice to put the private part in a file. To limit blocks:
-  - a prompt holding only names goes through (you typed them; a name next to an email, phone, key or ID still
-    blocks the prompt, as a pasted customer list would). A pasted list of names alone, with nothing else, does go
-    through;
-  - one plain lowercase word (up to 15 letters) taken for a key or password goes through, because it is nearly always
-    an ordinary word ("preferences"). So **a real password that is one plain lowercase word gets through in a prompt.**
-    It is still masked in files and tool output. A digit, a capital, a space or a symbol in it still stops the prompt, and
-    so does a word on your always-mask list or one you handed over with `cloakroom give`;
+  model, but Claude Code keeps it in its local session records on disk. Typed messages pause once for recognised high-risk secrets, cards and social security numbers.
+  The stop message says what it looks like, how to send it anyway and gives the message back with placeholders; the session
+  keeps their real values, so they are restored like any other placeholder. No copy is given when the message is over
+  10,000 characters or when the local service isn't answering. What that means for what you type:
+  - **stops, once:** live keys and tokens in a known format, private keys, a password in a link or connection string,
+    card numbers, US social security numbers (with dashes, or after the words), your always-mask list and values handed
+    over with `cloakroom give`. The same value sent again within 10 minutes goes through, and stays allowed for that
+    session. Only a message you send counts, not one the app or another agent sends;
+  - **goes through with one line:** a value after a word like "password" or "token", a Google `AIza` key, a JWT, payment test
+    keys, a passport number, an IBAN or bank account number. One line per value and session;
+  - **goes through without a word:** **passwords in ordinary words, emails, phone numbers, addresses, birth dates and
+    everything only the local model finds.** A name alone always went through. All of these are still masked in files and
+    tool output. To be stopped for them too, set `"strict_prompts": true` in `~/.cloakroom/config.json`;
+  - a card number right after a slash or a `#`, or right before a slash, goes through: there it is nearly always a link's id or
+    an order number. "card #" before it, or an expiry date after it, still stops;
+  - a value Cloakroom remembers from earlier in the session doesn't stop or warn when you type it;
+  - notes the Claude app adds to a message never stop it; a key in one gives a line. A copy of such a note pasted at the
+    very start of your message is read the same way;
   - plain dates go through; only birth / death / age dates and dates in someone's record are caught;
   - your own login name in a home-folder path is never masked (`"mask_own_username": true` to change that);
   - `cr!` at the start of a prompt sends it unchecked, `cr: pause 10m` pauses prompt checks, `cr: resume` ends the
     pause. These are typed by you and never reach Claude; tool output stays masked throughout.
+- Files attached with `@` in Claude Code: Claude Code adds their text itself, with no tool call, so Cloakroom can't mask it. Since 1.7.0
+  the plugin and `cloakroom install claude` turn on Claude Code's setting `CLAUDE_CODE_DISABLE_FILE_MENTIONS` (Claude Code 2.1.299 or
+  later) in your user settings, unless you set it yourself; it doesn't work from a project's settings. Claude then gets only the path and reads the file with its own tool, which
+  Cloakroom masks. The plugin does this once, with a line that says so; `cloakroom doctor` shows whether it is on. **Removing the
+  plugin leaves the line there**, and Claude Code keeps reading those files with its tool. To take it out, run `cloakroom uninstall
+  claude` before you remove the program, or delete `CLAUDE_CODE_DISABLE_FILE_MENTIONS` under `"env"` in `~/.claude/settings.json`. The side effect: a picture attached with `@` is read by Cloakroom as text, not shown to
+  Claude; pasting a picture still shows it. `CLAUDE.md` and the files it imports with `@` still go unmasked (next point).
+  Without the setting, or on an older Claude Code, Cloakroom reads the file first: a key or anything else private in it stops the
+  message once (every time with `strict_prompts` on), and the message says to ask Claude to read the file instead, which masks it.
+  Pictures, PDFs, files over 1 MB and anything after the 20th file aren't checked, and long files are checked by the rules without the
+  model; a line says so when nothing else was found. A pause (`cr: pause 10m`) and `cr!` skip these files too. In a folder attached with
+  `@`, only file names are sent.
+- Lines from the middle of a private key, with nothing around them that says so: no BEGIN or END line, not the start of the key, no name
+  like `PRIVATE_KEY=` and no hidden value (`KEY=<redacted>`) right before them. They look like any other base64, such as a certificate or
+  a picture, so the rules leave them. **They go through in both modes**, in files, command output and messages you type: the local model
+  misses most lines of an RSA key. Since 1.7.0 a piece with one of those signs is masked, and a key cut off at either end is.
+- `CLAUDE.md` and the other instruction files in Claude Code: Claude Code puts them into every conversation by itself, and no hook can
+  change them. **They are warned about, not masked.** Since 1.7.0 Cloakroom looks at them when a session starts and says once, with your
+  message, which line of which file holds something private; it says so again only when that file changes. The message always goes.
+  - Looked at: `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and `.claude/rules/` in the folder you started in and those above
+    it, the same in `~/.claude`, `AGENTS.md` where Claude Code reads it, and what they import with `@`.
+  - What counts: what a typed message is checked for, and emails, phone numbers and street addresses in a known format. Names are not
+    looked for, and a password or key known only by the label before it counts from 8 characters with a digit in it.
+  - Not looked at: files in subfolders, which load later, your organization's own `CLAUDE.md`, and files over 256 KB. Files you left
+    out with `claudeMdExcludes` can still be named.
+  - To have them masked in the terminal, run `cloakroom proxy install claude` and keep `cloakroom proxy` running. Claude Code turns
+    Remote Control off while it sends through a proxy like this, and local sessions in the Claude desktop app don't use it.
 - Failed commands: In Claude Code, the error output of a tool call that fails (for example a command with a non-zero
   exit) goes through a different hook event, `PostToolUseFailure`, which lets a hook add notes but not change the
   text. So it can't be masked and may reach the model with a key or personal value in it. Since 0.9.0 Cloakroom
   registers that event and counts each such call as unchecked: the event log, "Checks skipped" in `cloakroom report`,
   the dashboard, and one note per session. It does not look inside the text. Keep keys out of commands that print them.
 - When the local service can't check (still starting, port held by another program, model failing), tool calls
-  are held back, and prompts are checked with the rules alone in-process: a pasted key, card or ID number is still
-  blocked, other prompts go through with a warning that they weren't fully checked. On a cold start the first
+  are held back. Typed messages don't need it: the rules that stop or warn run in-process (with `strict_prompts` on, other
+  messages go through with a warning that they weren't fully checked). On a cold start the first
   check waits up to 40 s for the model to load (`CLOAKROOM_STARTUP_WAIT`) instead of failing.
 - Blocked prompts in Claude Code's own output: when Cloakroom blocks a prompt, Claude Code shows its block
   message followed by "Original prompt: ..." with the text you typed, on your screen and in `claude -p` JSON. That
@@ -252,7 +283,7 @@ Cloakroom can't check, the action is blocked rather than let through.
 - A value under 8 characters is restored but not masked again if it shows up in tool output.
 - Anyone who can run commands as you on this machine can read it from the encrypted store with your vault key; it
   isn't protection against your own account being taken over. Entries expire after 24 hours; `--forget` removes one now.
-- A value typed into a prompt anyway is caught only if it has a key shape; a plain password or a name goes through.
+- A value typed into a prompt anyway stops only if it has a key shape; a plain password, an email or a name goes through.
 
 ## Outgoing data (`cloakroom report --destinations`, approved sites)
 
@@ -317,7 +348,7 @@ Checked 2026-11-01 against Codex CLI 0.166.0 and the Codex app.
   secrets.
 - Trust: Codex runs the hooks only after you trust them once in `/hooks`, and again after they change (a reinstall
   from a different program path). Until then it skips them; `codex exec` gives no warning.
-- Prompts can only be blocked, not masked, as in Claude Code (Codex's request hook only watches).
+- Prompts can only be blocked, not masked, and stop for the same few things as in Claude Code (Codex's request hook only watches).
 - Masked output reaches the model as a blocked tool result holding the masked text: Codex replaces a result only
   through a block (`updatedMCPToolOutput` is read but not applied yet).
 - Codex hooks can't ask: a command with placeholders that could send data off the machine, or one Cloakroom
@@ -342,10 +373,13 @@ Checked 2026-11-01 against Codex CLI 0.166.0 and the Codex app.
 
 Checked against Cursor's command-line agent (`agent` 2026.10.22), Cursor's editor (3.27.22) and its hooks docs (https://cursor.com/docs/hooks).
 
+- **A piece of a private key without its BEGIN line can go through when a command prints it in parts:** Cloakroom hands long-running output to
+  the agent bit by bit, after a pause of a second or about 64 KB. Key lines whose only sign (the END line, the hidden value before them) is in
+  another part are then not recognised, in rules-only mode for certain. A key with its BEGIN line is kept whole.
 - **Tab completion isn't covered in the editor:** it has no hook, so Cursor's Tab model sees the open file as it is.
 - **@-mentioned files in the editor** aren't sent as attachments: the agent reads them and gets the masked copy.
 
-- **Prompts are checked in the editor but not in the command-line agent:** the command-line agent doesn't run Cursor's prompt hook (`beforeSubmitPrompt`), so a key or personal data you type there goes to Cursor as it is. In the editor a typed key is stopped, with a copy with placeholders to send instead (`cr!` overrides). Put such details in a file and ask the agent to read it: Cloakroom masks it on the way in.
+- **Prompts are checked in the editor but not in the command-line agent:** the command-line agent doesn't run Cursor's prompt hook (`beforeSubmitPrompt`), so a key or personal data you type there goes to Cursor as it is. In the editor a typed key, card or social security number is stopped once, with a copy with placeholders to send instead (sending it again, or `cr!`, overrides). Cursor shows no line for what goes through, so the warnings other agents give are not seen there. Put such details in a file and ask the agent to read it: Cloakroom masks it on the way in.
 - **Cursor's own web search isn't seen:** it runs inside Cursor with no hook, so what the agent searches for isn't checked. Web fetch wasn't seen in testing either.
 - **Pictures and PDFs:** opened as files, a picture's text is read on your machine and a PDF's text layer is used; the picture itself is not sent, and a scan without text is held back. Pictures pasted into a prompt aren't checked.
 - **Cloud agents aren't covered:** Cursor runs no user-level hooks there, and no MCP hooks at all.

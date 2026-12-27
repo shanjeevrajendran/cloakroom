@@ -454,7 +454,7 @@ def _doctor_service(line, cfg):
 
 def _doctor_agents(line):
     import os
-    from . import agents
+    from . import agents, attached
     if os.path.isdir(agents.claude_home()):  # Claude Code is on this machine
         on = agents.claude_installed()
         try:
@@ -468,6 +468,12 @@ def _doctor_agents(line):
         if on and plugin:
             line(None, "claude", f"the {plugin} plugin runs the same hooks, so every call is checked twice: "
                  "cloakroom uninstall claude, or turn the plugin off in /plugin")
+        if on or plugin:
+            reads = agents.claude_reads_attached()
+            line(reads or None, "files attached with @", "Claude reads them with its own tool, so they are masked (Claude "
+                 "Code 2.1.299 or later)" if reads else "Claude Code adds their text itself, so it can't be masked; private "
+                 f'data in one stops the message once. To have them masked (Claude Code 2.1.299 or later), put "{attached.SETTING}": "1" under "env" in '
+                 f"{agents.claude_settings()}")
     if os.path.isdir(agents.codex_home()):  # Codex is on this machine
         on = agents.codex_installed()
         line(on or None, "codex", "Cloakroom's hooks installed; Codex runs them only once you trust them (/hooks in "
