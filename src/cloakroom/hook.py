@@ -21,9 +21,9 @@ from . import attached, client, config, crypto, decode, egress, engine, events, 
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
                        _git_steps, _git_would_commit, commit_hashes, git_added)
-from .hookcall import (ALLOW_HOW, ASK_MODES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE, _PASSED,  # noqa: F401
+from .hookcall import (ALLOW_HOW, ASK_MODES, HOLD_MINUTES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE, _PASSED,  # noqa: F401
                        _SKIPS, _allowed_once, _arm_held, _ask, _command_mac, _deny, _dry, _held_file,
-                       _hold, _read_held, _skip, _summary, _write_held)
+                       _hold, _read_held, _resent, _skip, _summary, _write_held)
 from .hookentry import STRUCTURAL, _withhold, closed
 from .vault import ANY_PLACEHOLDER, OLD_FORMAT, PLACEHOLDER, Vault
 
@@ -648,7 +648,7 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
         # a word masked once as a name that this text uses as a common noun ("the planner"), or that is a job title,
         # is an ordinary word here: not masked again, not a reason to withhold. Nor is an id of the Claude app or the
         # words "my account number".
-        seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t) and not engine.ACCOUNT_WORDS.fullmatch(v)
+        seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t) and not engine.safe_here(v, k, t, roots) and not engine.ACCOUNT_WORDS.fullmatch(v)
                 and (k != "PERSON" or not (safe.reason(v, k, False) or engine.common_noun(v, t)))}
         hit = decode.known_value_hit(t, [v for v in secrets if v in seen], as_typed=True)
         shown = t
@@ -1483,27 +1483,38 @@ def _restore_fields(data: dict, tool: str, args: dict, cwd: str, session: str, v
 def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None:
     """Everything else may leave the machine (web, MCP, subagent prompts, messages): never restore. Real values are held
     for your yes. A key, a password, a card or a bank number that the rules recognise in the call is refused, and so are
-    a private link and anything beside or inside a web address that is opened."""
-    masked = {m[0]: m for part in egress.check_parts(tool, args)  # one entry per value, however many parts hold it
-              for m in client.mask(json.dumps(part), session, roots=[cwd])["masked"]}.values()
+    a private link and anything beside or inside a web address that is opened. What only the local model takes for
+    private stops the call once: the same call sent again goes through."""
+    first: dict = {}  # one entry per value, however many parts hold it, as it was found first: in the next it is known
+    for part in egress.check_parts(tool, args):
+        for m in client.mask(json.dumps(part), session, roots=[cwd])["masked"]:
+            first.setdefault(m[0], m)
+    masked = first.values()
     if masked:
         _FOUND.extend((p, k) for p, k, _ in masked)
+        key, sure = f"{tool}\0{json.dumps(args, sort_keys=True)}\0out", _sure_secret(tool, args)
+        if not sure and _resent(key):
+            _ACTION[0] = "sent again"
+            return None
         sites, inside = _page_sites(tool, args, masked, session)
+        guess = _only_a_guess(tool, args, masked, inside)
         if sites:
             return _page_hold(tool, args, sites)
         kinds, names = _summary([k for _, k, _ in masked] + inside), ", ".join(dict.fromkeys(p for p, _, _ in masked))
         what = (f"{tool} would send {kinds} off this machine{names and f' ({names})'}"
                 f"{_places(args, [m[0] for m in masked], session)}")
-        if tool in NEVER_ASKED or _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked) or _sure_secret(tool, args):
+        if sure or not guess and (tool in NEVER_ASKED or _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked)):
             return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
                 f"Cloakroom: {what}. Use the placeholders instead of real values, or leave them out. This is a refusal, not "
                 "a hold: if it has to go out as it is, the user can send it themselves.")
         _NOTE[0], _EXTRA["hold"] = f"outgoing: {kinds}", "outgoing"
-        return _hold(f"{tool}\0{json.dumps(args, sort_keys=True)}\0out",
+        again = (f" Only the local model took this for private data, no fixed rule did. Claude: if it is a false alarm, send the same "
+                 f"call again, unchanged, within {HOLD_MINUTES} min: it passes once." if guess else "")
+        return _hold(key,
                      f"Cloakroom held this call: {what}. If that is a false alarm, or meant to go out, "
                      f"{ALLOW_HOW.format(agent='Claude', what='call')} Claude: use the placeholders instead of real values; "
-                     "if none belongs there, ask the user, and don't change the call to get past this.",
-                     f"{tool}: would hold ({kinds})")
+                     f"if none belongs there, {'ask the user, and ' if not guess else ''}don't change the call to get past this.{again}",
+                     f"{tool}: would hold ({kinds})", retry=guess)
     return None
 
 
@@ -1534,6 +1545,25 @@ def _sure_secret(tool: str, args: dict) -> bool:
     cfg = config.load()
     return any(kind in _REFUSED_KINDS for part in egress.check_parts(tool, args)
                for _, _, kind, _ in engine.fresh(json.dumps(part), "rules", cfg["allow"], cfg["always"]))
+
+
+_GUESSED_KINDS = {"PERSON", "DATE", "EMAIL", "URL", "ACCOUNT"}
+
+
+def _only_a_guess(tool: str, args: dict, masked, inside: list[str]) -> bool:
+    """Only the local model found something: no fixed rule does, in the call or in a web address it opens (decoded), nothing is
+    on your always-mask list, and nothing was found only because it was seen earlier."""
+    if any(k not in _GUESSED_KINDS or not (s.startswith("model:") or s == "repeat") for _, k, s in masked) \
+            or set(inside) - _GUESSED_KINDS:
+        return False
+    texts = [json.dumps(part) for part in egress.check_parts(tool, args)]
+    for page in _opened_pages(tool, args)[0]:
+        site, whole, _ = _address_parts(page)
+        if not site:
+            return False
+        texts.append(whole)
+    cfg = config.load()
+    return not any(engine.fresh(t, "rules", cfg["allow"], cfg["always"]) for t in texts)
 
 
 OPENS_PAGE = {"navigate", "browser_navigate", "preview_start"}  # browser tools that open the address in "url"

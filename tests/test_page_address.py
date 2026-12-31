@@ -98,11 +98,12 @@ def test_data_the_rules_find_inside_the_address_is_refused(inside, kind, links):
     ("Ann Okafor", "?q=Ann%20Okafor", "PERSON"), ("Ann Okafor", "u/Ann+Okafor", "PERSON"), ("Ann Okafor", "#Ann%20Okafor", "PERSON"),
     ("mgonzalez", "?ref=7&who=mgonzalez", "ACCOUNT"), ("12 Quill Lane", "?to=12%20Quill%20Lane", "ADDRESS"),
     ("bluebird", "?bluebird", "SECRET")], ids=range(6))
-def test_data_only_the_model_finds_inside_the_address_is_refused(found, url, kind, links):
-    """The model calls the whole address a URL, and that longest finding hides what is in it: each piece is read alone."""
+def test_data_only_the_model_finds_inside_the_address_is_stopped(found, url, kind, links):
+    """The model calls the whole address a URL, and that longest finding hides what is in it: each piece is read alone.
+    A name or an account number there stops the call once (test_outgoing_retry.py), any other kind is refused."""
     links[rf"^{found}$"] = kind
     decision, why = call(NAV, {"url": PAGE + url})
-    assert decision == "deny" and "cr: allow" not in why
+    assert decision == "deny" and ("the same call again" in why) is (kind in ("PERSON", "ACCOUNT"))
 
 
 def test_a_number_that_only_its_name_gives_away_is_refused(links):
@@ -113,11 +114,11 @@ def test_a_number_that_only_its_name_gives_away_is_refused(links):
     assert decision == "deny" and "cr: allow" not in why
 
 
-def test_other_data_seen_only_in_the_whole_call_is_refused(model):  # noqa: F811
+def test_other_data_seen_only_in_the_whole_call_is_stopped(model):  # noqa: F811
     """Read alone the piece looks harmless; the first reading, with what stands around it, still counts."""
     model[r"kestrel(?=/a)"] = "PERSON"
     decision, why = call(NAV, {"url": "https://www.quilt-club.net/kestrel/a"})
-    assert decision == "deny" and "cr: allow" not in why
+    assert decision == "deny" and "the same call again" in why
 
 
 def test_a_finding_that_is_more_than_the_address_is_refused(links):
@@ -140,10 +141,10 @@ def test_what_was_found_in_a_piece_is_not_remembered(links):
 
 @pytest.mark.parametrize("extra", [{"name": "form_input", "input": {"ref": "r1", "value": "Ann Okafor"}},
                                    {"name": "computer", "input": {"action": "type", "text": f"see {PAGE}x"}}], ids=["name", "link"])
-def test_anything_else_in_the_call_is_refused(extra, links):
+def test_anything_else_in_the_call_is_stopped(extra, links):
     links["Ann Okafor"] = "PERSON"
     assert call(BATCH, batch(PAGE, extra=[extra]))[0] == "deny"
-    assert "cr: allow" not in call(BATCH, batch(PAGE, extra=[extra]), None)[1]
+    assert "the same call again" in call(BATCH, batch(PAGE, extra=[extra]), None)[1]
 
 
 def test_a_sign_in_inside_the_address_is_refused(links):
@@ -156,9 +157,9 @@ ELSEWHERE = [("mcp__crm__create_note", {"url": PAGE}), ("mcp__crm__create_note",
 
 
 @pytest.mark.parametrize("which", range(4))
-def test_a_link_sent_anywhere_else_is_refused(which, links):
+def test_a_link_sent_anywhere_else_is_stopped(which, links):
     tool, args = ELSEWHERE[which]
-    assert call(tool, args)[0] == "deny" and "cr: allow" not in call(tool, args, None)[1]
+    assert call(tool, args)[0] == "deny" and "the same call again" in call(tool, args, None)[1]
 
 
 def test_a_remembered_value_in_the_address_is_refused(links):

@@ -64,13 +64,13 @@ def test_an_address_an_earlier_version_remembered_is_let_go(model):
 @pytest.mark.parametrize("almost", [PLACES[0] + "x9", PLACES[1][:-1], "acct_" + _ID, "cse_" + NUMBER, NUMBER])
 def test_what_only_looks_like_an_address_is_still_found(almost, model):
     model[almost] = "ACCOUNT"
-    assert verdict("SendMessage", {"to": "worker", "message": f"number {almost}"}) == "ask"
+    assert verdict("SendMessage", {"to": "worker", "message": f"number {almost}"}) == "deny"
 
 
 def test_an_account_number_beside_the_address_is_still_found(model):
     model[PLACES[0]] = model[NUMBER] = "ACCOUNT"
     out = pre("SendMessage", {"to": PLACES[0], "message": f"account {NUMBER}"})
-    assert out["permissionDecision"] == "ask" and "ACCOUNT x1" in out["permissionDecisionReason"]
+    assert out["permissionDecision"] == "deny" and "ACCOUNT x1" in out["permissionDecisionReason"]
 
 
 # --- 2. a stopped message can be released ----------------------------------------------------------------------------
@@ -81,11 +81,12 @@ CALLS = [("SendMessage", {"to": "worker", "message": f"number {NUMBER}"}), ("mcp
 
 @pytest.mark.parametrize("tool,args", CALLS, ids=[c[0] for c in CALLS])
 def test_it_asks_you(tool, args, model):
-    model[NUMBER] = "ACCOUNT"
+    """About a value seen before. What only the model finds here isn't asked about (test_outgoing_retry.py)."""
+    handoff.vault_for("t").placeholder(NUMBER, "ACCOUNT")
     out = pre(tool, args)
     assert out["permissionDecision"] == "ask" and "off this machine" in out["permissionDecisionReason"]
     assert NUMBER not in json.dumps(out)
-    assert verdict(tool, args) == "ask"  # remembered by now: the same question, not a refusal
+    assert verdict(tool, args) == "ask"  # the same question, not a refusal
 
 
 @pytest.mark.parametrize("mode", ["auto", None])
@@ -155,11 +156,10 @@ def test_a_key_or_a_card_is_refused(secret, mode, model):
     assert verdict("SendMessage", args, mode) == "deny"
 
 
-def test_a_private_link_is_still_refused_and_says_what_to_do(model):
+def test_a_private_link_is_stopped_once(model):
     model[link := "https://files.quillfield.com/s/" + _ID] = "URL"
     out = pre("SendMessage", {"to": PLACES[0], "message": f"see {link}"})
-    assert out["permissionDecision"] == "deny" and "themselves" in out["permissionDecisionReason"]
-    assert "cr: allow" not in out["permissionDecisionReason"]
+    assert out["permissionDecision"] == "deny" and "the same call again" in out["permissionDecisionReason"]
 
 
 def test_a_page_with_other_data_is_still_refused(model):

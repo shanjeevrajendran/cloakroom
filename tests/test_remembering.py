@@ -25,8 +25,8 @@ def test_an_ordinary_word_is_not_remembered(kind, word, model):  # noqa: F811
 
 def test_it_is_still_masked_where_a_detector_finds_it(model):  # noqa: F811
     """Only the memory changed: what is found in a text is masked in that text."""
-    model[r"mail (\w+)"] = "EMAIL"
-    assert "directory" not in post("mail directory now")
+    model[r"account (\w+)"] = "ACCOUNT"  # 1.7.1: an email needs an @
+    assert "directory" not in post("account directory now")
     model.clear()
     assert post("the directory is empty") == "the directory is empty"
 

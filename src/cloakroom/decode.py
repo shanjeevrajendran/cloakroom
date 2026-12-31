@@ -12,6 +12,10 @@ import re
 _OFFSET = re.compile(r"^\s*[0-9a-fA-F]{6,8}[:\s]")
 _HEX_PAIRS = re.compile(r"(?:\b[0-9a-fA-F]{2}\b[ ]?){4,}|(?:\b[0-9a-fA-F]{4}\b[ ]?){4,}")
 _B64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
+# what od -a writes for a character that can't be shown; any other run of letters in its place is a word
+_OD_NAMES = set("nul soh stx etx eot enq ack bel bs ht nl lf vt ff np cr so si dle dc1 dc2 dc3 dc4 nak syn etb can em sub esc fs "
+                "gs rs us sp del".split())
+_WORD = re.compile(r"[^\W\d_]{2,3}|.{4,}")
 _OD_ESCAPES = {"\\n": "\n", "\\t": "\t", "\\r": "", "\\0": ""}
 
 
@@ -22,6 +26,9 @@ def _od_chars(text: str) -> str:
         if not _OFFSET.match(line):
             continue
         cells = line.split()[1:]
+        words = sum(bool(_WORD.fullmatch(c)) and c not in _OD_NAMES for c in cells)
+        if words * 2 > len(cells):  # "5e2a1b9 Fix the way it is cut": a line of git log --oneline, not of od
+            continue
         out.append("".join(_OD_ESCAPES.get(c, c) if len(c) <= 3 else "" for c in cells))
     return "".join(out)
 
