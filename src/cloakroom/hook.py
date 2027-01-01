@@ -1555,13 +1555,11 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
     a private link and anything beside or inside a web address that is opened. What only the local model takes for
     private stops the call once: the same call sent again goes through."""
     first: dict = {}  # one entry per value, however many parts hold it, as it was found first: in the next it is known
-    sources: dict = {}
     for text in _sent_texts(tool, args):
         commits = commit_hashes(text, "git log", cwd)  # asks git only when something looks like one
         for m in client.mask(text, session, roots=[cwd], **({"commits": commits} if commits else {}))["masked"]:
             first.setdefault(m[0], m)
-            sources.setdefault(m[0], set()).add(m[2])
-    masked = [m for p, m in first.items() if not _word_guess(p, m[1], sources[p], session)]
+    masked = first.values()
     if masked:
         _FOUND.extend((p, k) for p, k, _ in masked)
         key, sure = f"{tool}\0{json.dumps(args, sort_keys=True)}\0out", _sure_secret(tool, args)
@@ -1588,14 +1586,6 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
                      f"if none belongs there, {'ask the user, and ' if not guess else ''}don't change the call to get past this.{again}",
                      f"{tool}: would hold ({kinds})", retry=guess)
     return None
-
-
-def _word_guess(placeholder: str, kind: str, sources: set, session: str) -> bool:
-    """Only the local model took one ordinary word for a key, a password or an account number: no reason to stop a call, as
-    in a message you type (1.6.2). The catch is the same: a real password that is one plain word goes through."""
-    value = handoff.vault_for(session).by_placeholder.get(placeholder, "")
-    return kind in ("SECRET", "PASSWORD", "ACCOUNT") and all(s.startswith("model:") or s == "repeat" for s in sources) \
-        and engine._ordinary(value.lower() if value.isupper() else value)
 
 
 # Claude Code shows no question for this one and runs it when a hook asks (hooks reference, PreToolUse "ask" in auto mode)

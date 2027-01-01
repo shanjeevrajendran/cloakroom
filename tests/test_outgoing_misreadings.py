@@ -59,10 +59,17 @@ def test_a_sender_in_your_own_mail_search_only(model):  # noqa: F811
     assert pre(MAIL, {"query": f"from:{WHO} {KEY}"})[0] == "deny"
 
 
-@pytest.mark.parametrize("word,kind", [("SECRET", "SECRET"), ("Cloakroom", "PERSON"), ("Cloakroom", "SECRET"), ("Lantern", "SECRET")])
-def test_one_word_is_no_key(word, kind, model):  # noqa: F811
+@pytest.mark.parametrize("word,kind", [("SECRET", "SECRET"), ("Cloakroom", "PERSON"), ("Cloakroom", "SECRET")])
+def test_cloakrooms_own_words_are_no_key(word, kind, model):  # noqa: F811
     model[word] = kind
     assert goes(NOTE, {"text": f"the {word} part is done"})
+
+
+@pytest.mark.parametrize("kind", ["SECRET", "PASSWORD", "ACCOUNT"])
+@pytest.mark.parametrize("word", ["lantern", "Lantern", "LANTERN", "sunflower"])
+def test_one_plain_word_can_be_a_password_so_it_is_stopped(word, kind, model):  # noqa: F811
+    model[word] = kind
+    assert not goes(NOTE, {"text": f"use {word} there"})
 
 
 def test_a_word_with_more_in_it_and_a_name_still_count(model):  # noqa: F811

@@ -10,7 +10,6 @@
 - An output is no longer withheld whole because something seen earlier stands in it in another form. Only that piece is masked, and the rest comes through. What can't be placed is still withheld.
 - Fewer false alarms in outgoing calls, each at its rule: the ids of a project's messages and the app's own handles (`@parent`, a task's id), a tab's number with the place of a click, short commit hashes your repository knows, a recent time stamp beside a name, a well-known site's front page, the words "Cloakroom" and "SECRET", your own name with an 's, and the first word after a line break.
 - Searching your own mail by sender or receiver (`from:`, `to:` and an address) no longer stops. The address goes to the service that holds that mail. Anywhere else an address still asks.
-- One ordinary word that only the local model took for a key, a password or an account number no longer stops a call, as in a message you type. The catch is the same: **a real password that is one plain word can go out.**
 - The rights `ls -l` prints (`-rw-r--r--`) and numbers of one or two digits are no longer masked as names, keys or account numbers.
 - A command with several `sed` replacements, a path in a variable, or a Python script in a here-document is no longer refused as a change to Cloakroom's settings because a pattern in quotes could match its folder. A pattern that something could expand still is.
 - Fixed a leak: the short last line of a cut-off private key stayed readable after a file name or a line number.
