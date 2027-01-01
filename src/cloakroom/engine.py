@@ -351,10 +351,15 @@ def _pieces(text: str, start: int, end: int, kind: str) -> list[tuple[int, int, 
             continue  # only a whole model match is judged this way; a piece of a split keeps its mask
         while a > 0 and text[a - 1].isalnum() and text[a].isalnum():
             a -= 1
+        if _ESCAPED_BREAK.match(text, a, b) and len(re.search(r"\\*\Z", text[max(0, a - 20):a])[0]) % 2:
+            a += 1
         while b < len(text) and text[b].isalnum() and text[b - 1].isalnum():
             b += 1
         out.append((a, b, k))
     return out
+
+
+_ESCAPED_BREAK = re.compile(r"[nrt](?=[A-Z])")  # in JSON a line break is \n: its n is no part of the word behind it
 
 
 @dataclass
@@ -453,6 +458,7 @@ def _own_account(value: str) -> bool:
     """A model PERSON span made only of your login name and group words: the owner column of a file listing.
     A real name that merely starts with your login ("John Smith" for login john) still has another word, so stays
     masked."""
+    value = re.sub(r"['\u2019]s$", "", value.strip())  # "alex's"
     words = [w.lower() for w in re.findall(r"[A-Za-z0-9._-]+", value) if not w.isdigit()]  # link counts, sizes
     return any(_own_username(w) for w in words) and all(_own_username(w) or w in _ACCOUNT_GROUPS for w in words)
 
@@ -523,7 +529,8 @@ SEED_KINDS = KNOWN_KINDS | decode.HASH_ONLY
 _SESSION_ID = r"_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _CALL_ID = r"toolu_01[A-Za-z0-9]{22}"
 # where a message to another session goes: the session's address in the cloud, alone or with how it is reached in front
-_PLACE_ID = r"(?:bridge:)?(?:cse|session|chan|cmsg)_01[A-Za-z0-9]{22}"
+# (a message's id in a project is its project's id and its own, one behind the other)
+_PLACE_ID = r"(?:bridge:)?(?:(?:cse|session|chan|user|file|msg)_01[A-Za-z0-9]{22}|cmsg_01[A-Za-z0-9]{22}(?:[A-Za-z0-9]{22})?)"
 _TASK_ID = r"(?:[a-z][a-z0-9]{8}|a[0-9a-f]{16})"
 _TASK_PLACE = r"(?:(?<=<task-id>)|(?<=/tasks/))%s(?=</task-id>|\.output\b)"
 _APP_ID = re.compile(rf"(?<![A-Za-z0-9_])(?:local{_SESSION_ID}(?![\w-])|(?:{_CALL_ID}|{_PLACE_ID})(?!\w))|{_TASK_PLACE % _TASK_ID}")
@@ -899,6 +906,19 @@ def _click_place(f: rules.Finding, w: _Where):
         return "where a browser tool clicks"
 
 
+# a browser call's own numbers, one field after the other: "tabId": 1203948571, "coordinate": [512, 304]
+_BROWSER_FIELDS = re.compile(r'(?:"(?:tabId|tabGroupId|selectedTabId|coordinate|start_coordinate|region|scroll_amount|duration|repeat|width|height)"'
+                             r'\s*:\s*(?:\d{1,10}|\[\s*\d{1,5}(?:\s*,\s*\d{1,5}){1,3}\s*\])(?=\s*[,}])[\s,}]*){2,}')
+
+
+def _browser_numbers(f: rules.Finding, w: _Where):
+    """The model reads the tab's number and the place of a click beside it as one street address."""
+    if f.source.startswith("model:"):
+        for m in _BROWSER_FIELDS.finditer(w.text, max(0, f.start - 200), f.end + 200):
+            if m.start() <= f.start and f.end <= m.end() and all(int(n) < 2 ** 31 for n in re.findall(r"\d+", m.group())):
+                return "a browser call's own numbers (the tab, the place of a click)"
+
+
 _AT = re.compile(r"(?i)@|%40|&#64;|\\u0040|\bat\b")
 
 
@@ -964,6 +984,33 @@ def _app_id(f: rules.Finding, w: _Where):
         return "an id of the Claude app (a session, a tool call or a background task)"
 
 
+# a field that holds only the app's own handle: "session_id": "@parent", "task_id": "b1x2c3d4e", "ref": "ref_12"
+_HANDLE = re.compile(rf'"(?:session_id|task_id|ref)"\s*:\s*"(?:@[a-z]{{2,12}}|ref_\d{{1,6}}|{_TASK_ID})"')
+
+
+def _app_handle(f: rules.Finding, w: _Where):
+    if f.source.startswith("model:") and any(m.start() <= f.start and f.end <= m.end()
+                                             for m in _HANDLE.finditer(w.text, max(0, f.start - 40), f.end + 20)):
+        return "a handle of the Claude app or of a browser tool"
+
+
+def _bare_site(f: rules.Finding, w: _Where):
+    """A site's front page that the browser check lets open too: nothing stands behind the name."""
+    if f.kind == "URL" and f.source.startswith("model:"):
+        from .egress import _plain_page
+        return "a well-known site's plain page" if _plain_page(f.value(w.text)) == [] else None
+
+
+_STAMP = re.compile(r"(20\d\d)-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?")
+
+
+def _time_stamp(f: rules.Finding, w: _Where):
+    """A day of this or last year with a clock time is when something happened, not when somebody was born."""
+    m = _STAMP.fullmatch(f.value(w.text)) if f.kind == "DATE" and f.source.startswith("model:") else None
+    if m and int(m[1]) >= safe._this_year() - 1 and not _PERSONAL_DATE.search(w.text, max(0, f.start - 60), f.end + 30):
+        return "a recent time stamp"
+
+
 def _account_words(f: rules.Finding, w: _Where):
     """The words for an account number, before the number or without one."""
     if f.kind == "ACCOUNT" and ACCOUNT_WORDS.fullmatch(f.value(w.text)):
@@ -980,8 +1027,8 @@ def _code_call(f: rules.Finding, w: _Where):
 
 _CONTEXT_CHECKS = (_plain_date, _own_name, _cut_short, _spec_number, _xaml_name, _ui_text, _constant_number, _gpg_id,
                    _test_card, _part_of_a_word, _browser_tool, _common_noun, _tab_number, _commit_hash, _public_repo,
-                   _git_time, _click_place, _no_at, _search_site, _own_repo,
-                   _code_call, _app_id, _account_words)
+                   _git_time, _click_place, _browser_numbers, _no_at, _search_site, _own_repo,
+                   _code_call, _app_id, _app_handle, _bare_site, _time_stamp, _account_words)
 
 
 _NUMBER_PLACES = (_tab_number, _git_time, _own_repo)

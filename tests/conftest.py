@@ -19,6 +19,9 @@ def isolated_home(tmp_path, monkeypatch):
     from cloakroom import config, crypto
     importlib.reload(config)
     crypto._KEY = None
+    from cloakroom import hookcall  # one hook call is one process; here the tests share it
+    hookcall._CALLER.update(session="", asks=False)
+    del hookcall._ASKS[:], hookcall._PASSED[:]
     # never the real macOS Keychain: tests that need /usr/bin/security put a fake in place of these two
     monkeypatch.setattr(crypto, "_mac_tool", lambda: False)
     monkeypatch.setattr(crypto, "_security", _no_keychain)

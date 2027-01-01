@@ -1530,16 +1530,38 @@ def _restore_fields(data: dict, tool: str, args: dict, cwd: str, session: str, v
     return _with_notes(out, context, notice)
 
 
+def _as_sent(value) -> str:
+    """A call's fields as one text for the detectors, its letters and signs as they are. Escaped, a tick or a dash became
+    a code like u25cb, which the model took for a key or an address."""
+    return json.dumps(value, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8")
+
+
+_MAIL_SEARCH = re.compile(r"(?i)(?=.*search)(?=.*(?:mail|thread|message|inbox))")
+_MAIL_PERSON = re.compile(r"(?i)(?<![\w.-])((?:from|to|cc|bcc|deliveredto):[\"(]?)([a-z][a-z._+-]{0,38}\d{0,4}@(?:[a-z0-9-]+\.)+[a-z]{2,24})"
+                          r"(?![\w@/:-]|\.\w)")
+
+
+def _sent_texts(tool: str, args: dict) -> list[str]:
+    """What the outgoing check reads (egress.check_parts), as texts. A search in your mail by sender or receiver goes to the
+    service that holds that mail, so the plain address after from: or to: there is left out of the check."""
+    if tool.startswith("mcp__") and _MAIL_SEARCH.match(tool.split("__")[-1]) and isinstance(args, dict):
+        args = {k: _MAIL_PERSON.sub(r"\1", v) if k in ("query", "q") and isinstance(v, str) else v for k, v in args.items()}
+    return [_as_sent(part) for part in egress.check_parts(tool, args)]
+
+
 def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None:
     """Everything else may leave the machine (web, MCP, subagent prompts, messages): never restore. Real values are held
     for your yes. A key, a password, a card or a bank number that the rules recognise in the call is refused, and so are
     a private link and anything beside or inside a web address that is opened. What only the local model takes for
     private stops the call once: the same call sent again goes through."""
     first: dict = {}  # one entry per value, however many parts hold it, as it was found first: in the next it is known
-    for part in egress.check_parts(tool, args):
-        for m in client.mask(json.dumps(part), session, roots=[cwd])["masked"]:
+    sources: dict = {}
+    for text in _sent_texts(tool, args):
+        commits = commit_hashes(text, "git log", cwd)  # asks git only when something looks like one
+        for m in client.mask(text, session, roots=[cwd], **({"commits": commits} if commits else {}))["masked"]:
             first.setdefault(m[0], m)
-    masked = first.values()
+            sources.setdefault(m[0], set()).add(m[2])
+    masked = [m for p, m in first.items() if not _word_guess(p, m[1], sources[p], session)]
     if masked:
         _FOUND.extend((p, k) for p, k, _ in masked)
         key, sure = f"{tool}\0{json.dumps(args, sort_keys=True)}\0out", _sure_secret(tool, args)
@@ -1568,6 +1590,14 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
     return None
 
 
+def _word_guess(placeholder: str, kind: str, sources: set, session: str) -> bool:
+    """Only the local model took one ordinary word for a key, a password or an account number: no reason to stop a call, as
+    in a message you type (1.6.2). The catch is the same: a real password that is one plain word goes through."""
+    value = handoff.vault_for(session).by_placeholder.get(placeholder, "")
+    return kind in ("SECRET", "PASSWORD", "ACCOUNT") and all(s.startswith("model:") or s == "repeat" for s in sources) \
+        and engine._ordinary(value.lower() if value.isupper() else value)
+
+
 # Claude Code shows no question for this one and runs it when a hook asks (hooks reference, PreToolUse "ask" in auto mode)
 NEVER_ASKED = {"SubagentHandback"}
 
@@ -1577,7 +1607,7 @@ def _places(args: dict, placeholders: list[str], session: str) -> str:
     vault, spots = handoff.vault_for(session), []
     values = [v for v in (vault.by_placeholder.get(p) for p in placeholders) if v]
     for field, value in args.items():
-        text = json.dumps(value)
+        text = _as_sent(value)
         name = f'"{field}"' if re.fullmatch(r"[A-Za-z_]{1,30}", field) and not any(v in field for v in values) else "a field"
         for v in values:
             at = text.find(v)
@@ -1593,8 +1623,8 @@ _REFUSED_KINDS = {"SECRET", "PASSWORD", "CARD", "SSN", "IBAN", "BANK"}
 def _sure_secret(tool: str, args: dict) -> bool:
     """The rules alone recognise a key, a password, a card or a bank number in the call: no guess of the model."""
     cfg = config.load()
-    return any(kind in _REFUSED_KINDS for part in egress.check_parts(tool, args)
-               for _, _, kind, _ in engine.fresh(json.dumps(part), "rules", cfg["allow"], cfg["always"]))
+    return any(kind in _REFUSED_KINDS for text in _sent_texts(tool, args)
+               for _, _, kind, _ in engine.fresh(text, "rules", cfg["allow"], cfg["always"]))
 
 
 _GUESSED_KINDS = {"PERSON", "DATE", "EMAIL", "URL", "ACCOUNT"}
@@ -1606,7 +1636,7 @@ def _only_a_guess(tool: str, args: dict, masked, inside: list[str]) -> bool:
     if any(k not in _GUESSED_KINDS or not (s.startswith("model:") or s == "repeat") for _, k, s in masked) \
             or set(inside) - _GUESSED_KINDS:
         return False
-    texts = [json.dumps(part) for part in egress.check_parts(tool, args)]
+    texts = _sent_texts(tool, args)
     for page in _opened_pages(tool, args)[0]:
         site, whole, _ = _address_parts(page)
         if not site:
@@ -1637,7 +1667,7 @@ def _opened_pages(tool: str, args: dict) -> tuple[list[str], str]:
     rest += [{k: v for k, v in c.items() if k != "url"} for c in calls]
     if tool == "WebFetch" and pages and isinstance(args.get("prompt"), str):  # it may name the page it is about
         rest = [{**rest[0], "prompt": args["prompt"].replace(pages[0], "")}]
-    return pages, json.dumps(rest)
+    return pages, _as_sent(rest)
 
 
 def _page_sites(tool: str, args: dict, masked, session: str) -> tuple[list[str], list[str]]:
@@ -1651,7 +1681,7 @@ def _page_sites(tool: str, args: dict, masked, session: str) -> tuple[list[str],
     sites, inside = [], set()
     for ph, _, _ in masked:
         value = vault.by_placeholder.get(ph)
-        found_in = [p for p in pages if value and value in json.dumps(p)]
+        found_in = [p for p in pages if value and value in _as_sent(p)]
         if not found_in or value in rest:
             return [], []
         for page in found_in:
