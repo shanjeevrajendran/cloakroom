@@ -57,3 +57,10 @@ def untag(text):
     """Output with the tags taken off, to compare with PII_KIND_n."""
     import re
     return re.sub(r"\b(PII_[A-Z]+_\d+)_[a-z2-7]{6}\b", r"\1", text)
+
+
+def hidden(output):
+    """Nothing private is left readable where it stood: the piece is masked, or the output is withheld when it can't be placed.
+    That no piece of the value stays is tested in test_masked_in_place.py."""
+    import re
+    return "withheld" in output or re.search(r"\bPII_[A-Z]+_\d+_[a-z2-7]{6}\b", output) is not None

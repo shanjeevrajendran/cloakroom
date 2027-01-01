@@ -224,13 +224,15 @@ def withheld(tool, args, session="w"):
     return json.dumps(out["hookSpecificOutput"]["updatedToolOutput"])
 
 
-def test_a_withheld_read_does_not_say_to_read_the_file():
+def test_a_withheld_read_does_not_say_to_read_the_file(monkeypatch):
+    monkeypatch.setattr("cloakroom.decode.places", lambda *a, **k: [])  # a value that can't be placed
     said = withheld("Read", {"file_path": "/x/notes.md"})
     assert "withheld" in said and "Read the file directly" not in said and " ".join(KEY[:5]) not in said
     assert "smaller parts (offset and limit)" in said and "open the file" in said
 
 
-def test_a_withheld_command_still_does():
+def test_a_withheld_command_still_does(monkeypatch):
+    monkeypatch.setattr("cloakroom.decode.places", lambda *a, **k: [])  # a value that can't be placed
     assert "Read the file directly instead" in withheld("Bash", {"command": "cat /x/notes.md"})
 
 

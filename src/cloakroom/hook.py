@@ -613,6 +613,47 @@ def _mask_seen(t: str, values: dict, vault: Vault, kinds: list) -> str:
     return "".join(out) + t[last:]
 
 
+def _hide(t: str, places: list, values: dict, vault: Vault, kinds: list) -> str:
+    """Mask these places (decode.places) and the words around them; a write-back restores what stood there."""
+    own = [m.span() for m in ANY_PLACEHOLDER.finditer(t)]
+    spans = []
+    for a, b, v in sorted((*decode.word_edges(t, a, b), v) for a, b, v in places):
+        if any(a < d and c < b for c, d in own):
+            continue  # what is left is found again by the caller's second look
+        if spans and a < spans[-1][1]:
+            spans[-1][1] = max(b, spans[-1][1])
+        else:
+            spans.append([a, b, values.get(v, "SECRET")])
+    out, last = [], 0
+    for a, b, kind in spans:
+        ph = vault.placeholder(t[a:b], kind, derived=t[a:b] not in values)
+        kinds.append(kind)
+        _FOUND.append((ph, kind))
+        out += [t[last:a], ph]
+        last = b
+    return "".join(out) + t[last:]
+
+
+def _hide_encoded(t: str, private, vault: Vault, kinds: list) -> str:
+    """Mask the base64 runs that hold something private, and take out the lines of a memory dump that does.
+    private(view): the decoded text holds something."""
+    runs = decode.base64_places(t)
+    hit = [r for r in runs if private(r[2])]
+    if not hit and runs and private("\n".join(r[2] for r in runs)):
+        hit = runs  # one value over several runs
+    t = _hide(t, [(a, b, "") for a, b, _ in hit], {}, vault, kinds)
+    lines = t.splitlines(keepends=True)
+    dump = set(decode.dump_lines(t))
+    if dump and any(private(v) for v in (decode._od_chars(t), decode._hex_dump(t)) if len(v.strip()) >= 6):
+        first = min(dump)
+        note = (f"[Cloakroom withheld this output's memory dump ({len(dump)} lines): decoded, it holds secrets or personal data. "
+                "The rest of the output is complete.]\n")
+        kinds.append("SECRET")
+        _FOUND.append(("", "SECRET"))
+        t = "".join(note if i == first else "" if i in dump else line for i, line in enumerate(lines))
+    return t
+
+
 def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list):
     """Re-check the masked output for known values in an encoded or spaced-out form; a plain copy of a name, address
     or link seen before is masked (_mask_seen; kinds and _FOUND get it).
@@ -650,15 +691,24 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
         # words "my account number".
         seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t) and not engine.safe_here(v, k, t, roots) and not engine.ACCOUNT_WORDS.fullmatch(v)
                 and (k != "PERSON" or not (safe.reason(v, k, False) or engine.common_noun(v, t)))}
-        hit = decode.known_value_hit(t, [v for v in secrets if v in seen], as_typed=True)
+        keys = {v: known[v] for v in secrets if v in seen}
+
+        def private(view):
+            return decode.known_value_hit(view, seen) or holds_private(view)
         shown = t
-        if not hit and decode.known_value_hit(t, seen, as_typed=True, runs=False):
-            shown = _mask_seen(t, seen, vault, kinds)
-            hit = decode.known_value_hit(shown, seen, as_typed=True, runs=False)
-        for view in ([] if hit else decode.views(t, reverse=reverse)):
-            if decode.known_value_hit(view, seen) or holds_private(view):
-                hit = True
-                break
+        # Only the piece is masked, not the whole output withheld: one word taken for a key once would otherwise cost
+        # every later output it stands in. What can't be placed is still withheld.
+        if decode.known_value_hit(shown, keys, as_typed=True):
+            shown = _hide(shown, decode.places(shown, keys, as_typed=True), keys, vault, kinds)
+        if decode.known_value_hit(shown, seen, as_typed=True, runs=False):
+            shown = _mask_seen(shown, seen, vault, kinds)
+            shown = _hide(shown, decode.places(shown, seen, as_typed=True, runs=False), seen, vault, kinds)
+        hit = decode.known_value_hit(shown, keys, as_typed=True) or decode.known_value_hit(shown, seen, as_typed=True, runs=False)
+        if not hit and any(private(v) for v in decode.views(shown)):
+            shown = _hide_encoded(shown, private, vault, kinds)
+            hit = any(private(v) for v in decode.views(shown))
+        if not hit and reverse:
+            hit = any(private(v) for v in decode.views(shown, reverse=True))
         if hit:
             hits.append(1)
             return msg

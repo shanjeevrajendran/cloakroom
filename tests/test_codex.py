@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 
+from conftest import hidden
 import pytest
 
 EMAIL = "o.vashti@quillmere.net"
@@ -92,7 +93,7 @@ def test_known_key_encoded_or_cut_short_still_never_reaches_codex(monkeypatch, c
     out = bash_post(f"TOKEN={encoded}", monkeypatch, capsys, command="base64 .env")
     assert out["decision"] == "block" and encoded not in out["reason"] and "PII_SECRET_" in out["reason"]
     out = bash_post(f"token starts {KEY[6:20]}", monkeypatch, capsys, command="cut -c 7-20 .env")
-    assert out["decision"] == "block" and out["reason"].startswith("[Cloakroom withheld this output")
+    assert out["decision"] == "block" and hidden(out["reason"]) and KEY not in out["reason"] and encoded not in out["reason"]
 
 
 def test_mcp_output_is_masked(monkeypatch, capsys):

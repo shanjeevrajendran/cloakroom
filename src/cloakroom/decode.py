@@ -72,6 +72,15 @@ def squeeze(s: str) -> str:
     return re.sub(r"\s+", "", s)
 
 
+_LINE_NAME = re.compile(r"(?m)^[\w./~-]{1,120}[:-]\d{1,7}[:-]")
+
+
+def _core(value: str) -> str:
+    """A remembered value without spaces. A key that `grep` printed holds the file's name on every line: that is no part of it,
+    and the same name in a later output is not a piece of the key."""
+    return squeeze(_LINE_NAME.sub("", value) if "\n" in value else value)
+
+
 FRAGMENT = 10  # a run this long from a known value counts, so truncated output (head, cut) is caught too
 
 
@@ -82,7 +91,7 @@ def known_value_hit(text: str, values, as_typed: bool = False, runs: bool = True
     runs=False: whole values only."""
     flat = squeeze(text)
     for v in values:
-        v = squeeze(v)
+        v = _core(v)
         if len(v) < 6:
             continue
         if len(v) <= FRAGMENT:
@@ -92,6 +101,42 @@ def known_value_hit(text: str, values, as_typed: bool = False, runs: bool = True
         if (any(v[i:i + FRAGMENT] in flat for i in range(len(v) - FRAGMENT + 1)) if runs else v in flat):
             return True
     return False
+
+
+def places(text: str, values, as_typed: bool = False, runs: bool = True) -> list[tuple[int, int, str]]:
+    """Where known_value_hit found something: (start, end, value) in text itself, spaces inside a hit included, so the
+    piece can be masked instead of the whole output. A run is taken as far as it matches."""
+    at = [i for i, c in enumerate(text) if not c.isspace()]
+    flat, out = "".join(text[i] for i in at), []
+
+    def add(a, b, value):
+        out.append((at[a], at[b - 1] + 1, value))
+    for value in values:
+        v = _core(value)
+        whole = len(v) <= FRAGMENT or not runs
+        if len(v) < 6 or as_typed and len(v) < KNOWN_MIN and flat.count(v) == text.count(v):
+            continue
+        for i in range(1 if whole else len(v) - FRAGMENT + 1):
+            piece, p = v if whole else v[i:i + FRAGMENT], -1
+            while (p := flat.find(piece, p + 1)) >= 0:
+                a, b, j = p, p + len(piece), i + len(piece)
+                if not whole:
+                    if i and p and flat[p - 1] == v[i - 1]:
+                        continue  # the run that starts one character earlier covers it
+                    while j < len(v) and b < len(flat) and flat[b] == v[j]:
+                        b, j = b + 1, j + 1
+                add(a, b, value)
+    return out
+
+
+def base64_places(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, decoded) of each run _base64_runs reads."""
+    return [(*m.span(), one) for m in _B64.finditer(text) if (one := _base64_runs(m.group()))]
+
+
+def dump_lines(text: str) -> list[int]:
+    """The numbers of the lines _od_chars or _hex_dump take something from."""
+    return [i for i, line in enumerate(text.splitlines()) if _od_chars(line) or _hex_dump(line)]
 
 
 # Known secrets in encoded form. Rather than decode every base64-looking run (false alarms), each known value is

@@ -2,6 +2,7 @@
 The model is a stand-in that marks the given patterns the way PII-Tracer did. Synthetic values only."""
 import re
 
+from conftest import hidden
 import pytest
 from test_commit_check import KEY  # a GitHub-token shape, not a real one
 
@@ -203,4 +204,4 @@ def test_spaced_out_name_seen_before_is_still_withheld_beside_a_common_noun(mode
     model["mgonzalez"] = "PERSON"
     post("[owner: mgonzalez, check]\n")
     model.clear()
-    assert "withheld" in post("m g o n z a l e z\nthe planner\n")
+    assert hidden(post("m g o n z a l e z\nthe planner\n"))
