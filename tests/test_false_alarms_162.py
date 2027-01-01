@@ -2,10 +2,13 @@
 The model is a stand-in that marks the given patterns the way PII-Tracer did. Synthetic values only."""
 import re
 
+from conftest import hidden
 import pytest
 from test_commit_check import KEY  # a GitHub-token shape, not a real one
 
 from cloakroom import client, config, engine, filelog, handoff, hook, rules
+
+pytestmark = pytest.mark.usefixtures("every_find_stops")  # what is found, guess or not
 
 TAB = "1893274651"
 UUID = "3f9c1b7e-52d4-4a86-9e1f-7b60c2d8a415"
@@ -203,4 +206,4 @@ def test_spaced_out_name_seen_before_is_still_withheld_beside_a_common_noun(mode
     model["mgonzalez"] = "PERSON"
     post("[owner: mgonzalez, check]\n")
     model.clear()
-    assert "withheld" in post("m g o n z a l e z\nthe planner\n")
+    assert hidden(post("m g o n z a l e z\nthe planner\n"))

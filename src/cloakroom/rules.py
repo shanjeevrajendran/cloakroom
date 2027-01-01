@@ -38,7 +38,7 @@ def _iban_ok(raw: str) -> bool:
 _BREAK = r"(?:\s|\\{1,4}[nr]){1,40}"
 _KEY_LINE = r"(?:[A-Za-z0-9+/=]{16,}|[^\n]{0,200}?[\s:|>-][A-Za-z0-9+/=]{40,})"
 _CUT_KEY = (r"(?:" + _BREAK + r"(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): [^\n\\]*)*" + _BREAK + _KEY_LINE
-            + r"(?:" + _BREAK + r"(?:" + _KEY_LINE + r"|[A-Za-z0-9+/=]+(?=[ \t]*(?:\n|\\{1,4}[nr]|$|\.\.))))*")
+            + r"(?:" + _BREAK + r"(?:" + _KEY_LINE + r"|(?:[\w./~-]{0,120}[:-])?(?:\d{1,7}[:-][ \t]?)?[A-Za-z0-9+/=]+(?=[ \t]*(?:\n|\\{1,4}[nr]|$|\.\.))))*")
 
 # (id, kind, regex, group holding the value, validator)
 SECRET_RULES = [

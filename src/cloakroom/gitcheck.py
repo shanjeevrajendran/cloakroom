@@ -213,6 +213,28 @@ def _added_lines(diff: str) -> dict[str, list[tuple[int, str]]]:
     return out
 
 
+_OWNERS: dict[str, tuple[float, frozenset]] = {}  # folder -> (when asked, the answer): the service checks many texts
+_REMOTE_OWNER = re.compile(r"(?i)(?:github\.com|gitlab\.com|bitbucket\.org)[:/]([\w.-]+)/[\w.-]+")
+
+
+def repo_owners(folders) -> frozenset[str]:
+    """The owners in the public remote addresses of the git repositories you work in, lowercase."""
+    import subprocess
+    out: frozenset = frozenset()
+    for folder in folders or ():
+        asked, owners = _OWNERS.get(folder, (0.0, frozenset()))
+        if time.monotonic() - asked > 60 or not asked:
+            try:
+                r = subprocess.run(["git", "-C", folder, "config", "--get-regexp", r"^remote\..*\.url$"], capture_output=True,
+                                   timeout=1)
+                owners = frozenset(o.lower() for o in _REMOTE_OWNER.findall(r.stdout.decode("utf-8", "replace")))
+            except (OSError, ValueError, subprocess.SubprocessError):  # no git, or it hangs: nothing is known to be yours
+                owners = frozenset()
+            _OWNERS[folder] = time.monotonic(), owners
+        out |= owners
+    return out
+
+
 def _in_repo(folder: str) -> bool:
     import subprocess
     try:

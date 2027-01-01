@@ -95,7 +95,13 @@ Cloakroom can't check, the action is blocked rather than let through.
 - A browser tool may open a plain page (`https://claude.ai/settings`) on a short list of sites. The model still stops
   many ordinary addresses with an id, a project or a search in them: it can't tell them from one that carries your data.
   When the address is all it found, you are asked, and `cr: allow` opens the page where no question shows. A long id
-  read as an account number or a key is still refused, with no way to allow it: open that page yourself.
+  read as an account number stops the call once, like the finds in the next point. One read as a key is refused, with no way
+  to allow it: open that page yourself.
+- The model also takes harmless text in a message, a search, a subagent's task or a connector call for a name, a date or an
+  account number. From 1.7.1 that stops the call once, and the same call sent again within 10 minutes passes. Claude makes that
+  second try itself, so **a real name, link or account number that no fixed rule recognises can go out on it.** For anything
+  a rule finds, such as an email address, you are asked, and `cr: allow` releases it. A key, a password, a card or a bank number
+  that the rules recognise is refused with no way to allow it: send that yourself.
 - After an upgrade the first check replaces the background service, so it can take as long as a cold start. Cloakroom
   stops only a process it can prove is its own service. If it can't, checks fail closed and the message names the
   program to quit.

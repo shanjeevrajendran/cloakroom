@@ -89,6 +89,8 @@ ELLIPSIS = re.compile(r"\.{3}|…")
 # a package version or range (^1.0.5, ~2.3.0, 0.76.8): parts of 1-3 digits, so a date (12.05.1984) never matches
 VERSION_RANGE = re.compile(r"^[\^~]\d{1,3}(?:\.\d{1,3}){1,2}(?:-[\w.]+)?$")
 VERSION = re.compile(r"^v?\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[\w.]+)?$")
+OWN_KINDS = {"SECRET", "PASSWORD", "PERSON", "ACCOUNT", "ADDRESS", "EMAIL", "PHONE", "USERNAME", "CARD", "IBAN", "BANK", "DATE"}
+LS_MODE = re.compile(r"[-dlbcps](?:[r-][w-][xsStT-]){3}[@+.]?")  # -rw-r--r--@
 CODE_LOCATION = re.compile(r"^(?=[\w.-]*[A-Za-z])[\w.-]+:\d+(?::\d+)?$")  # node:net:1555:16, file.py:42 (not IP:port)
 
 
@@ -173,10 +175,16 @@ def reason(value: str, kind: str, keyed: bool) -> str | None:
         return "jwt.io documentation example"
     if kind == "DATE" and DEFAULT_DATE.match(v):
         return "default placeholder date"
+    if v.lower() == "cloakroom":
+        return "Cloakroom's own name"
+    if LS_MODE.fullmatch(v):
+        return "a file's rights as ls prints them"
     if kind in ("SECRET", "ACCOUNT") and VERSION_RANGE.match(v):
         return "package version range"  # (minipass-flush: ^1.0.5 is a lockfile line, not a password)
     if keyed:  # a value named by a secret label: only explicit example markers above can clear it
         return None
+    if v in OWN_KINDS:
+        return "Cloakroom's own word for a kind of data"
     if kind in ("SECRET", "ACCOUNT") and VERSION.match(v):
         return "version number"
     if _doc_ips_only(v):
@@ -187,6 +195,8 @@ def reason(value: str, kind: str, keyed: bool) -> str | None:
         return "alphabet or counting placeholder"
     if kind in ("SECRET", "ACCOUNT") and _filler(value.strip()):
         return "filler placeholder (one repeated character, or cut short with ...)"
+    if kind == "ACCOUNT" and re.fullmatch(r"\d{1,2}", v):
+        return "too short to be an account number"
     if kind == "PERSON" and re.fullmatch(r"[a-z]{1,3}", v):
         return "too short to be a name"
     if kind == "PERSON" and not re.search(r"[^\W\d_]", v):
@@ -247,6 +257,6 @@ def reason(value: str, kind: str, keyed: bool) -> str | None:
         return "local file path"
     if CODE_LOCATION.match(v) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?", v):
         return "code location"  # (an ISO date-time like 1994-06-18T00:00:00 is not file:line:col)
-    if kind == "ADDRESS" and re.fullmatch(r"\d{5}(?:-\d{4})?", v):
+    if kind == "ADDRESS" and re.fullmatch(r"\d{1,5}|\d{5}-\d{4}", v):
         return "bare ZIP code"
     return None

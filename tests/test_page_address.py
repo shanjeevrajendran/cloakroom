@@ -156,7 +156,7 @@ ELSEWHERE = [("mcp__crm__create_note", {"url": PAGE}), ("mcp__crm__create_note",
 
 
 @pytest.mark.parametrize("which", range(4))
-def test_a_link_sent_anywhere_else_is_refused(which, links):
+def test_a_link_sent_anywhere_else_is_found(which, links, every_find_stops):
     tool, args = ELSEWHERE[which]
     assert call(tool, args)[0] == "deny" and "cr: allow" not in call(tool, args, None)[1]
 
@@ -223,13 +223,15 @@ def withheld(tool, args, session="w"):
     return json.dumps(out["hookSpecificOutput"]["updatedToolOutput"])
 
 
-def test_a_withheld_read_does_not_say_to_read_the_file():
+def test_a_withheld_read_does_not_say_to_read_the_file(monkeypatch):
+    monkeypatch.setattr("cloakroom.decode.places", lambda *a, **k: [])  # a value that can't be placed
     said = withheld("Read", {"file_path": "/x/notes.md"})
     assert "withheld" in said and "Read the file directly" not in said and " ".join(KEY[:5]) not in said
     assert "smaller parts (offset and limit)" in said and "open the file" in said
 
 
-def test_a_withheld_command_still_does():
+def test_a_withheld_command_still_does(monkeypatch):
+    monkeypatch.setattr("cloakroom.decode.places", lambda *a, **k: [])  # a value that can't be placed
     assert "Read the file directly instead" in withheld("Bash", {"command": "cat /x/notes.md"})
 
 

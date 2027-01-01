@@ -1,6 +1,7 @@
 """Two misfires the Black October bench found (bench/black-october/). Synthetic values only."""
 import json
 
+from conftest import hidden
 import pytest
 from test_git_hold import KEY, bash, decision, git
 from test_shell_and_hooks import run_hook
@@ -42,7 +43,7 @@ def test_short_known_value_spaced_out_still_withheld(monkeypatch, capsys):
     out = run_hook("post", {"session_id": "b", "tool_name": "Bash", "tool_input": {"command": "od -c x"},
                             "tool_response": {"stdout": "0000000   l   i   t   e   l   l   m\n", "stderr": ""}},
                    monkeypatch, capsys)
-    assert "withheld" in out["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert hidden(out["hookSpecificOutput"]["updatedToolOutput"]["stdout"])
 
 
 def test_commit_hold_names_only_files_the_add_stages(repo, monkeypatch, capsys):

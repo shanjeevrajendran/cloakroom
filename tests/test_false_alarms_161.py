@@ -5,9 +5,12 @@ import os
 import re
 import subprocess
 
+from conftest import hidden
 import pytest
 
 from cloakroom import client, config, engine, filelog, handoff, hook, rules, safe
+
+pytestmark = pytest.mark.usefixtures("every_find_stops")  # what is found, guess or not
 
 TAB = "1893274651"
 UUID = "3f9c1b7e-52d4-4a86-9e1f-7b60c2d8a415"
@@ -209,7 +212,7 @@ def test_spaced_out_name_is_still_withheld(model):
     model["Maya Ortiz"] = "PERSON"
     post("see Maya Ortiz here")
     del model["Maya Ortiz"]
-    assert "withheld" in post("M a y a O r t i z")
+    assert hidden(post("M a y a O r t i z"))
 
 
 def test_cut_short_key_is_still_withheld_beside_a_known_name(model):
@@ -217,7 +220,7 @@ def test_cut_short_key_is_still_withheld_beside_a_known_name(model):
     post("see maya.ortiz here")
     post("DB_PASSWORD=maya.ortiz-hunter22-x9")
     model.clear()
-    assert "withheld" in post("maya.ortiz-hunter2")
+    assert hidden(post("maya.ortiz-hunter2"))
 
 
 # --- 5. public repository addresses ----------------------------------------------------------------------------------

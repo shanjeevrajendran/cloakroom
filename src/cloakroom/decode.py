@@ -12,6 +12,10 @@ import re
 _OFFSET = re.compile(r"^\s*[0-9a-fA-F]{6,8}[:\s]")
 _HEX_PAIRS = re.compile(r"(?:\b[0-9a-fA-F]{2}\b[ ]?){4,}|(?:\b[0-9a-fA-F]{4}\b[ ]?){4,}")
 _B64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
+# what od -a writes for a character that can't be shown; any other run of letters in its place is a word
+_OD_NAMES = set("nul soh stx etx eot enq ack bel bs ht nl lf vt ff np cr so si dle dc1 dc2 dc3 dc4 nak syn etb can em sub esc fs "
+                "gs rs us sp del".split())
+_WORD = re.compile(r"[^\W\d_]{2,3}|.{4,}")
 _OD_ESCAPES = {"\\n": "\n", "\\t": "\t", "\\r": "", "\\0": ""}
 
 
@@ -22,6 +26,9 @@ def _od_chars(text: str) -> str:
         if not _OFFSET.match(line):
             continue
         cells = line.split()[1:]
+        words = sum(bool(_WORD.fullmatch(c)) and c not in _OD_NAMES for c in cells)
+        if words * 2 > len(cells):  # "5e2a1b9 Fix the way it is cut": a line of git log --oneline, not of od
+            continue
         out.append("".join(_OD_ESCAPES.get(c, c) if len(c) <= 3 else "" for c in cells))
     return "".join(out)
 
@@ -65,6 +72,15 @@ def squeeze(s: str) -> str:
     return re.sub(r"\s+", "", s)
 
 
+_LINE_NAME = re.compile(r"(?m)^[\w./~-]{1,120}[:-]\d{1,7}[:-]")
+
+
+def _core(value: str) -> str:
+    """A remembered value without spaces. A key that `grep` printed holds the file's name on every line: that is no part of it,
+    and the same name in a later output is not a piece of the key."""
+    return squeeze(_LINE_NAME.sub("", value) if "\n" in value else value)
+
+
 FRAGMENT = 10  # a run this long from a known value counts, so truncated output (head, cut) is caught too
 
 
@@ -75,7 +91,7 @@ def known_value_hit(text: str, values, as_typed: bool = False, runs: bool = True
     runs=False: whole values only."""
     flat = squeeze(text)
     for v in values:
-        v = squeeze(v)
+        v = _core(v)
         if len(v) < 6:
             continue
         if len(v) <= FRAGMENT:
@@ -85,6 +101,42 @@ def known_value_hit(text: str, values, as_typed: bool = False, runs: bool = True
         if (any(v[i:i + FRAGMENT] in flat for i in range(len(v) - FRAGMENT + 1)) if runs else v in flat):
             return True
     return False
+
+
+def places(text: str, values, as_typed: bool = False, runs: bool = True) -> list[tuple[int, int, str]]:
+    """Where known_value_hit found something: (start, end, value) in text itself, spaces inside a hit included, so the
+    piece can be masked instead of the whole output. A run is taken as far as it matches."""
+    at = [i for i, c in enumerate(text) if not c.isspace()]
+    flat, out = "".join(text[i] for i in at), []
+
+    def add(a, b, value):
+        out.append((at[a], at[b - 1] + 1, value))
+    for value in values:
+        v = _core(value)
+        whole = len(v) <= FRAGMENT or not runs
+        if len(v) < 6 or as_typed and len(v) < KNOWN_MIN and flat.count(v) == text.count(v):
+            continue
+        for i in range(1 if whole else len(v) - FRAGMENT + 1):
+            piece, p = v if whole else v[i:i + FRAGMENT], -1
+            while (p := flat.find(piece, p + 1)) >= 0:
+                a, b, j = p, p + len(piece), i + len(piece)
+                if not whole:
+                    if i and p and flat[p - 1] == v[i - 1]:
+                        continue  # the run that starts one character earlier covers it
+                    while j < len(v) and b < len(flat) and flat[b] == v[j]:
+                        b, j = b + 1, j + 1
+                add(a, b, value)
+    return out
+
+
+def base64_places(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, decoded) of each run _base64_runs reads."""
+    return [(*m.span(), one) for m in _B64.finditer(text) if (one := _base64_runs(m.group()))]
+
+
+def dump_lines(text: str) -> list[int]:
+    """The numbers of the lines _od_chars or _hex_dump take something from."""
+    return [i for i, line in enumerate(text.splitlines()) if _od_chars(line) or _hex_dump(line)]
 
 
 # Known secrets in encoded form. Rather than decode every base64-looking run (false alarms), each known value is

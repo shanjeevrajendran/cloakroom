@@ -351,10 +351,15 @@ def _pieces(text: str, start: int, end: int, kind: str) -> list[tuple[int, int, 
             continue  # only a whole model match is judged this way; a piece of a split keeps its mask
         while a > 0 and text[a - 1].isalnum() and text[a].isalnum():
             a -= 1
+        if _ESCAPED_BREAK.match(text, a, b) and len(re.search(r"\\*\Z", text[max(0, a - 20):a])[0]) % 2:
+            a += 1
         while b < len(text) and text[b].isalnum() and text[b - 1].isalnum():
             b += 1
         out.append((a, b, k))
     return out
+
+
+_ESCAPED_BREAK = re.compile(r"[nrt](?=[A-Z])")  # in JSON a line break is \n: its n is no part of the word behind it
 
 
 @dataclass
@@ -453,6 +458,7 @@ def _own_account(value: str) -> bool:
     """A model PERSON span made only of your login name and group words: the owner column of a file listing.
     A real name that merely starts with your login ("John Smith" for login john) still has another word, so stays
     masked."""
+    value = re.sub(r"['\u2019]s$", "", value.strip())  # "alex's"
     words = [w.lower() for w in re.findall(r"[A-Za-z0-9._-]+", value) if not w.isdigit()]  # link counts, sizes
     return any(_own_username(w) for w in words) and all(_own_username(w) or w in _ACCOUNT_GROUPS for w in words)
 
@@ -522,10 +528,13 @@ SEED_KINDS = KNOWN_KINDS | decode.HASH_ONLY
 # takes them for accounts, names or keys.
 _SESSION_ID = r"_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _CALL_ID = r"toolu_01[A-Za-z0-9]{22}"
+# where a message to another session goes: the session's address in the cloud, alone or with how it is reached in front
+# (a message's id in a project is its project's id and its own, one behind the other)
+_PLACE_ID = r"(?:bridge:)?(?:(?:cse|session|chan|user|file|msg)_01[A-Za-z0-9]{22}|cmsg_01[A-Za-z0-9]{22}(?:[A-Za-z0-9]{22})?)"
 _TASK_ID = r"(?:[a-z][a-z0-9]{8}|a[0-9a-f]{16})"
 _TASK_PLACE = r"(?:(?<=<task-id>)|(?<=/tasks/))%s(?=</task-id>|\.output\b)"
-_APP_ID = re.compile(rf"(?<![A-Za-z0-9_])(?:local{_SESSION_ID}(?![\w-])|{_CALL_ID}(?!\w))|{_TASK_PLACE % _TASK_ID}")
-_APP_ID_VALUE = re.compile(rf"[^\w]*(?:(?:local)?{_SESSION_ID}|{_CALL_ID})")
+_APP_ID = re.compile(rf"(?<![A-Za-z0-9_])(?:local{_SESSION_ID}(?![\w-])|(?:{_CALL_ID}|{_PLACE_ID})(?!\w))|{_TASK_PLACE % _TASK_ID}")
+_APP_ID_VALUE = re.compile(rf"[^\w]*(?:(?:local)?{_SESSION_ID}|{_CALL_ID}|{_PLACE_ID})")
 _APP_ID_PART = re.compile(rf"[\W_]*(?:{_TASK_ID}|(?:local_)?[0-9a-f]{{4,12}}(?:-[0-9a-f]{{4,12}})*)-?")
 
 
@@ -735,20 +744,27 @@ BROWSER_TOOLS = {"computer", "navigate", "find", "form_input", "get_page_text", 
                  "read_console_messages", "read_network_requests", "resize_window", "gif_creator", "upload_image",
                  "file_upload", "tabs_context", "tabs_context_mcp", "tabs_create", "tabs_create_mcp", "tabs_close",
                  "tabs_close_mcp", "tabs_select"}
-_NAME_FIELD = re.compile(r'"name":[ \t]*"$')
+BROWSER_ACTIONS = {"left_click", "right_click", "double_click", "triple_click", "left_click_drag", "type", "key", "screenshot",
+                   "wait", "scroll", "scroll_to", "zoom", "hover"}
+KEY_NAMES = {"Return", "Enter", "Escape", "Tab", "Backspace", "Delete", "Space", "Home", "End", "PageUp", "PageDown", "ArrowUp",
+             "ArrowDown", "ArrowLeft", "ArrowRight"}
+_STEP_FIELDS = {"name": BROWSER_TOOLS, "action": BROWSER_ACTIONS, "text": KEY_NAMES}
+_STEP_FIELD = re.compile(r'"(name|action|text)":[ \t]*"$')
 
 
 def _tool_name(text: str, start: int, end: int) -> bool:
-    """Whether text[start:end] is one of the browser tools, as the whole value of a "name" field."""
-    return text[start:end] in BROWSER_TOOLS and text[end:end + 1] == '"' \
-        and bool(_NAME_FIELD.search(text, max(0, start - 12), start))
+    """Whether text[start:end] is a browser tool's own word, as the whole value of its field: the tool ("name"), what it does
+    ("action") or the key it presses ("text")."""
+    field = _STEP_FIELD.search(text, max(0, start - 14), start)
+    return bool(field) and text[start:end] in _STEP_FIELDS[field.group(1)] and text[end:end + 1] == '"'
 
 
 class _Where:
     """What the checks below need to know about the text around a finding."""
 
-    def __init__(self, text: str, found: list[rules.Finding], commits=()):
+    def __init__(self, text: str, found: list[rules.Finding], commits=(), roots=()):
         self.text = text
+        self.roots = roots  # the working folders, for the owner of their git remotes (_own_repo)
         self.commits = commits  # short hashes git confirmed as commits (gitcheck.commit_hashes)
         self.ui = _ui_strings(text)
         self.ui_starts = [a for a, _ in self.ui]
@@ -855,7 +871,7 @@ def common_noun(word: str, text: str) -> bool:
 
 def _browser_tool(f: rules.Finding, w: _Where):
     if f.kind == "PERSON" and f.source.startswith("model:") and _tool_name(w.text, f.start, f.end):
-        return "a browser tool's name in a browser_batch step"
+        return "a browser tool's own word in a browser_batch step"
 
 
 def _common_noun(f: rules.Finding, w: _Where):
@@ -869,6 +885,80 @@ def _tab_number(f: rules.Finding, w: _Where):
     if f.source.startswith("model:") and re.fullmatch(r"[0-9]{1,10}", value) and int(value) < 2 ** 31 \
             and _TAB_ID.search(w.text, max(0, f.start - 24), f.start):
         return "browser tab number"
+
+
+_GIT_TIME = re.compile(r"(?<![\w.+-])[12]\d{9} [+-](?:0\d|1[0-4])[0-5]\d(?!\d)")
+
+
+def _git_time(f: rules.Finding, w: _Where):
+    """A time as git stores it, "1735500000 -0500": seconds since 1970 and the time zone, in a reflog or a raw log."""
+    if f.kind in ("ACCOUNT", "DATE", "PHONE") and f.source.startswith("model:") \
+            and any(m.start() <= f.start and f.end <= m.end() for m in _GIT_TIME.finditer(w.text, max(0, f.start - 20), f.end + 8)):
+        return "a time in git's own form"
+
+
+_MARKER = re.compile(r"(?<![\w:.@+-])[a-z][a-z_]{2,30}:(1\d{9})_\d{1,6}(?=_?\.[0-9a-f]{8}-)")
+
+
+def _page_marker(f: rules.Finding, w: _Where):
+    """The clock time inside a page marker an app hands out, "notes:1712345678_104233_.<id>": seconds since 1970, of about now."""
+    if f.kind in ("ACCOUNT", "DATE", "PHONE") and f.source.startswith("model:") \
+            and any(m.start() <= f.start and f.end <= m.end() and abs(int(m[1]) - time.time()) < 2 * 365 * 86400
+                    for m in _MARKER.finditer(w.text, max(0, f.start - 40), f.end + 48)):
+        return "the time in a page marker"
+
+
+_CLICK_AT = re.compile(r'"(?:start_)?coordinate"\s*:\s*\[\s*\d{1,5}\s*,\s*\d{1,5}\s*\]')
+
+
+def _click_place(f: rules.Finding, w: _Where):
+    if f.source.startswith("model:") and any(m.start() <= f.start and f.end <= m.end()
+                                             for m in _CLICK_AT.finditer(w.text, max(0, f.start - 40), f.end + 20)):
+        return "where a browser tool clicks"
+
+
+# a browser call's own numbers, one field after the other: "tabId": 1203948571, "coordinate": [512, 304]
+_BROWSER_FIELDS = re.compile(r'(?:"(?:tabId|tabGroupId|selectedTabId|coordinate|start_coordinate|region|scroll_amount|duration|repeat|width|height)"'
+                             r'\s*:\s*(?:\d{1,10}|\[\s*\d{1,5}(?:\s*,\s*\d{1,5}){1,3}\s*\])(?=\s*[,}])[\s,}]*){2,}')
+
+
+def _browser_numbers(f: rules.Finding, w: _Where):
+    """The model reads the tab's number and the place of a click beside it as one street address."""
+    if f.source.startswith("model:"):
+        for m in _BROWSER_FIELDS.finditer(w.text, max(0, f.start - 200), f.end + 200):
+            if m.start() <= f.start and f.end <= m.end() and all(int(n) < 2 ** 31 for n in re.findall(r"\d+", m.group())):
+                return "a browser call's own numbers (the tab, the place of a click)"
+
+
+_AT = re.compile(r"(?i)@|%40|&#64;|\\u0040|\bat\b")
+
+
+def _no_at(f: rules.Finding, w: _Where):
+    """An email address has an @ (or an "at" written for it), in it or right beside it where the model cut it short."""
+    if f.kind == "EMAIL" and f.source.startswith("model:") and not _AT.search(w.text[max(0, f.start - 1):f.end + 1]):
+        return "no email address (it has no @)"
+
+
+_SEARCHED = re.compile(r"(?i)(?<![\w.-])(?:from|to|site):(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![\w@/:-]|\.\w)")
+
+
+def _search_site(f: rules.Finding, w: _Where):
+    if f.kind in ("EMAIL", "URL") and f.source.startswith("model:") and any(
+            m.start() <= f.start and f.end <= m.end() for m in _SEARCHED.finditer(w.text, max(0, f.start - 80), f.end + 80)):
+        return "a site's name in a search (from:, to:, site:)"
+
+
+def _own_repo(f: rules.Finding, w: _Where):
+    """The owner of your repository's public git remote, alone or as owner/repo and owner/repo@branch: like your login name,
+    the model sees it in the working folder. A long number in it is no part of a name, so that stays a finding."""
+    if f.kind not in ("PERSON", "DATE", "EMAIL", "URL", "ACCOUNT") or not f.source.startswith("model:") or not w.roots:
+        return None
+    from .gitcheck import repo_owners
+    for owner in repo_owners(w.roots):
+        rx = re.compile(rf"(?i)(?<![\w.-]){re.escape(owner)}(?:/[a-z][\w.-]{{0,80}}(?:@[a-z][\w./-]{{0,80}})?)?(?![\w@-]|\.\w)")
+        if any(m.start() <= f.start and f.end <= m.end() and not re.search(r"\d{6}", m.group())
+               for m in rx.finditer(w.text, max(0, f.start - 180), f.end + 180)):
+            return "your own repository on a public git host"
 
 
 def _commit_hash(f: rules.Finding, w: _Where):
@@ -905,6 +995,33 @@ def _app_id(f: rules.Finding, w: _Where):
         return "an id of the Claude app (a session, a tool call or a background task)"
 
 
+# a field that holds only the app's own handle: "session_id": "@parent", "task_id": "b1x2c3d4e", "ref": "ref_12"
+_HANDLE = re.compile(rf'"(?:session_id|task_id|ref)"\s*:\s*"(?:@[a-z]{{2,12}}|ref_\d{{1,6}}|{_TASK_ID})"')
+
+
+def _app_handle(f: rules.Finding, w: _Where):
+    if f.source.startswith("model:") and any(m.start() <= f.start and f.end <= m.end()
+                                             for m in _HANDLE.finditer(w.text, max(0, f.start - 40), f.end + 20)):
+        return "a handle of the Claude app or of a browser tool"
+
+
+def _bare_site(f: rules.Finding, w: _Where):
+    """A site's front page that the browser check lets open too: nothing stands behind the name."""
+    if f.kind == "URL" and f.source.startswith("model:"):
+        from .egress import _plain_page
+        return "a well-known site's plain page" if _plain_page(f.value(w.text)) == [] else None
+
+
+_STAMP = re.compile(r"(20\d\d)-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?")
+
+
+def _time_stamp(f: rules.Finding, w: _Where):
+    """A day of this or last year with a clock time is when something happened, not when somebody was born."""
+    m = _STAMP.fullmatch(f.value(w.text)) if f.kind == "DATE" and f.source.startswith("model:") else None
+    if m and int(m[1]) >= safe._this_year() - 1 and not _PERSONAL_DATE.search(w.text, max(0, f.start - 60), f.end + 30):
+        return "a recent time stamp"
+
+
 def _account_words(f: rules.Finding, w: _Where):
     """The words for an account number, before the number or without one."""
     if f.kind == "ACCOUNT" and ACCOUNT_WORDS.fullmatch(f.value(w.text)):
@@ -921,7 +1038,27 @@ def _code_call(f: rules.Finding, w: _Where):
 
 _CONTEXT_CHECKS = (_plain_date, _own_name, _cut_short, _spec_number, _xaml_name, _ui_text, _constant_number, _gpg_id,
                    _test_card, _part_of_a_word, _browser_tool, _common_noun, _tab_number, _commit_hash, _public_repo,
-                   _code_call, _app_id, _account_words)
+                   _git_time, _click_place, _browser_numbers, _no_at, _search_site, _own_repo,
+                   _code_call, _app_id, _app_handle, _bare_site, _time_stamp, _page_marker, _account_words)
+
+
+_NUMBER_PLACES = (_tab_number, _git_time, _own_repo)
+
+
+def _seen_but_safe(f: rules.Finding, w: _Where) -> str | None:
+    """A copy of an account number seen before, where the text says it is none (a tab's number, a git time). The model takes
+    such a number for an account once, and it followed you through the whole session."""
+    if f.source != "known" or f.kind != "ACCOUNT":
+        return None
+    g = rules.Finding(f.start, f.end, f.kind, "model:seen")
+    return next((why for why in (check(g, w) for check in _NUMBER_PLACES) if why), None)
+
+
+def safe_here(value: str, kind: str, text: str, roots=()) -> bool:
+    """Every copy of a remembered value in this text is safe where it stands (_seen_but_safe)."""
+    where = _Where(text, [], roots=roots) if kind == "ACCOUNT" and value in text else None
+    return where is not None and all(_seen_but_safe(rules.Finding(m.start(), m.end(), kind, "known"), where)
+                                     for m in re.finditer(re.escape(value), text))
 
 
 def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
@@ -939,10 +1076,11 @@ def _why_safe(f: rules.Finding, w: _Where, allow) -> str | None:
 
 def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False,
            known: dict | None = None, files: dict | None = None, commits=(),
-           stray=()) -> tuple[list[rules.Finding], list[tuple]]:
+           stray=(), roots=()) -> tuple[list[rules.Finding], list[tuple]]:
     """Findings to mask, and findings skipped as safe (with the reason). ocr: the text came from OCR.
     known: {value: kind} of secrets already seen, matched plain and encoded (known_values).
-    files: {value: kind} from the file log, matched plain. commits: short hashes git confirmed as commits."""
+    files: {value: kind} from the file log, matched plain. commits: short hashes git confirmed as commits.
+    roots: the working folders (_own_repo)."""
     if mode not in ("full", "rules"):
         raise ValueError("mode must be 'full' or 'rules'")
     found = rules.scan(text)
@@ -951,7 +1089,7 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
     own = [m.span() for m in rules.OWN_PLACEHOLDER.finditer(text)]
     own_starts = [a for a, _ in own]
     keep, skipped = [], []
-    where = _Where(text, found, commits)
+    where = _Where(text, found, commits, roots)
     rule_verdict: dict = {}  # (start, end) -> (rule kind, skip reason or None); rules come before the model in found
     for f in _logged(text, files or {}) + found + _always(text, always) + _known(text, known or {}) + list(stray):
         if _covered(own, own_starts, f.start, f.end):
@@ -960,7 +1098,8 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
             if f.source == "known" and f.kind not in ("SECRET", "PASSWORD") and _app_id_copy(text, f.start, f.end):
                 skipped.append((f.kind, f.source, "an id of the Claude app"))
                 continue
-            keep.append(f)
+            why = _seen_but_safe(f, where)
+            (skipped.append((f.kind, f.source, why)) if why else keep.append(f))
             continue
         if f.source.startswith("model:") and (f.start, f.end) in rule_verdict:
             # Same span as a rule finding: judge it as the rule's kind, so whether a value is safe doesn't depend on
@@ -1106,10 +1245,10 @@ def fresh(text: str, mode: str = "full", allow=(), always=()) -> list[tuple[int,
 
 
 def mask(text: str, vault: Vault | None = None, mode: str = "full", allow=(), always=(), ocr: bool = False,
-         files: dict | None = None, commits=()) -> Result:
+         files: dict | None = None, commits=(), roots=()) -> Result:
     vault = vault if vault is not None else Vault()
     findings, skipped = detect(text, mode, allow, always, ocr, known_values(vault, always), files, commits,
-                               _stray(text, vault))
+                               _stray(text, vault), roots)
     out, last, masked = [], 0, []
     with vault.batch():  # one write of the session file for all of them (it was one per new value)
         for f in findings:

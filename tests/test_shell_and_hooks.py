@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from cloakroom import shell
-from conftest import tag, untag
+from conftest import hidden, tag, untag
 
 
 VALUES = {"PII_EMAIL_1": "o'brien@fernhill.co", "PII_SECRET_1": "p$ss`w\"d"}
@@ -152,7 +152,7 @@ def test_spaced_known_value_is_withheld(monkeypatch, capsys):
     run_hook("post", {"session_id": "t", "tool_name": "Read", "tool_response": "mail jo.smith@fernhill.co"}, monkeypatch, capsys)
     post = run_hook("post", {"session_id": "t", "tool_name": "Bash", "tool_input": {"command": "sed 's/./& /g' f"},
                              "tool_response": {"stdout": "j o . s m i t h @ f e r n h i l l . c o"}}, monkeypatch, capsys)
-    assert "withheld" in post["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert hidden(post["hookSpecificOutput"]["updatedToolOutput"]["stdout"])
 
 
 def test_base64_secret_is_withheld(monkeypatch, capsys):
@@ -160,7 +160,7 @@ def test_base64_secret_is_withheld(monkeypatch, capsys):
     blob = base64.b64encode(b"DB_PASSWORD=Xk9vT2pLq8mN3r").decode()
     post = run_hook("post", {"session_id": "t", "tool_name": "Bash", "tool_input": {"command": "base64 .env"},
                              "tool_response": {"stdout": blob}}, monkeypatch, capsys)
-    assert "withheld" in post["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert hidden(post["hookSpecificOutput"]["updatedToolOutput"]["stdout"])
 
 
 def test_normal_output_not_withheld(monkeypatch, capsys):

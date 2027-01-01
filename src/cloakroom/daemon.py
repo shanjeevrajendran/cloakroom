@@ -122,7 +122,8 @@ class Handler(BaseHTTPRequestHandler):
                     files = filelog.known(req.get("roots") or [], req.get("read") or "") if req.get("roots") else None
                     with engine.time_limit(None if stop is None else stop - time.monotonic()):
                         r = engine.mask(req["text"], vault, req.get("mode") or self.server.mode, cfg["allow"],
-                                        cfg["always"], bool(req.get("ocr")), files, frozenset(req.get("commits") or ()))
+                                        cfg["always"], bool(req.get("ocr")), files, frozenset(req.get("commits") or ()),
+                                        req.get("roots") or ())
                     return self._send(200, {"text": r.text, "mode": r.mode, "masked": r.masked, "skipped": r.skipped})
                 if self.path == "/look":
                     cfg = config.load()

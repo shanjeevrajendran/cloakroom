@@ -21,7 +21,7 @@ from . import attached, client, config, crypto, decode, egress, engine, events, 
 # were part of this file, and their names are still here: tests, githook.py and cursor.py use them from hook.
 from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, _git_hold,  # noqa: F401
                        _git_steps, _git_would_commit, commit_hashes, git_added)
-from .hookcall import (ALLOW_HOW, ASK_MODES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE, _PASSED,  # noqa: F401
+from .hookcall import (ALLOW_HOW, ASK_MODES, HOLD_MINUTES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE, _PASSED,  # noqa: F401
                        _SKIPS, _allowed_once, _arm_held, _ask, _command_mac, _deny, _dry, _held_file,
                        _hold, _read_held, _skip, _summary, _write_held)
 from .hookentry import STRUCTURAL, _withhold, closed
@@ -613,6 +613,47 @@ def _mask_seen(t: str, values: dict, vault: Vault, kinds: list) -> str:
     return "".join(out) + t[last:]
 
 
+def _hide(t: str, places: list, values: dict, vault: Vault, kinds: list) -> str:
+    """Mask these places (decode.places) and the words around them; a write-back restores what stood there."""
+    own = [m.span() for m in ANY_PLACEHOLDER.finditer(t)]
+    spans = []
+    for a, b, v in sorted((*decode.word_edges(t, a, b), v) for a, b, v in places):
+        if any(a < d and c < b for c, d in own):
+            continue  # what is left is found again by the caller's second look
+        if spans and a < spans[-1][1]:
+            spans[-1][1] = max(b, spans[-1][1])
+        else:
+            spans.append([a, b, values.get(v, "SECRET")])
+    out, last = [], 0
+    for a, b, kind in spans:
+        ph = vault.placeholder(t[a:b], kind, derived=t[a:b] not in values)
+        kinds.append(kind)
+        _FOUND.append((ph, kind))
+        out += [t[last:a], ph]
+        last = b
+    return "".join(out) + t[last:]
+
+
+def _hide_encoded(t: str, private, vault: Vault, kinds: list) -> str:
+    """Mask the base64 runs that hold something private, and take out the lines of a memory dump that does.
+    private(view): the decoded text holds something."""
+    runs = decode.base64_places(t)
+    hit = [r for r in runs if private(r[2])]
+    if not hit and runs and private("\n".join(r[2] for r in runs)):
+        hit = runs  # one value over several runs
+    t = _hide(t, [(a, b, "") for a, b, _ in hit], {}, vault, kinds)
+    lines = t.splitlines(keepends=True)
+    dump = set(decode.dump_lines(t))
+    if dump and any(private(v) for v in (decode._od_chars(t), decode._hex_dump(t)) if len(v.strip()) >= 6):
+        first = min(dump)
+        note = (f"[Cloakroom withheld this output's memory dump ({len(dump)} lines): decoded, it holds secrets or personal data. "
+                "The rest of the output is complete.]\n")
+        kinds.append("SECRET")
+        _FOUND.append(("", "SECRET"))
+        t = "".join(note if i == first else "" if i in dump else line for i, line in enumerate(lines))
+    return t
+
+
 def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list):
     """Re-check the masked output for known values in an encoded or spaced-out form; a plain copy of a name, address
     or link seen before is masked (_mask_seen; kinds and _FOUND get it).
@@ -648,17 +689,26 @@ def _encoded_check(new, data: dict, session: str, roots: list[str], kinds: list)
         # a word masked once as a name that this text uses as a common noun ("the planner"), or that is a job title,
         # is an ordinary word here: not masked again, not a reason to withhold. Nor is an id of the Claude app or the
         # words "my account number".
-        seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t) and not engine.ACCOUNT_WORDS.fullmatch(v)
+        seen = {v: k for v, k in known.items() if not engine.app_id(v, k, t) and not engine.safe_here(v, k, t, roots) and not engine.ACCOUNT_WORDS.fullmatch(v)
                 and (k != "PERSON" or not (safe.reason(v, k, False) or engine.common_noun(v, t)))}
-        hit = decode.known_value_hit(t, [v for v in secrets if v in seen], as_typed=True)
+        keys = {v: known[v] for v in secrets if v in seen}
+
+        def private(view):
+            return decode.known_value_hit(view, seen) or holds_private(view)
         shown = t
-        if not hit and decode.known_value_hit(t, seen, as_typed=True, runs=False):
-            shown = _mask_seen(t, seen, vault, kinds)
-            hit = decode.known_value_hit(shown, seen, as_typed=True, runs=False)
-        for view in ([] if hit else decode.views(t, reverse=reverse)):
-            if decode.known_value_hit(view, seen) or holds_private(view):
-                hit = True
-                break
+        # Only the piece is masked, not the whole output withheld: one word taken for a key once would otherwise cost
+        # every later output it stands in. What can't be placed is still withheld.
+        if decode.known_value_hit(shown, keys, as_typed=True):
+            shown = _hide(shown, decode.places(shown, keys, as_typed=True), keys, vault, kinds)
+        if decode.known_value_hit(shown, seen, as_typed=True, runs=False):
+            shown = _mask_seen(shown, seen, vault, kinds)
+            shown = _hide(shown, decode.places(shown, seen, as_typed=True, runs=False), seen, vault, kinds)
+        hit = decode.known_value_hit(shown, keys, as_typed=True) or decode.known_value_hit(shown, seen, as_typed=True, runs=False)
+        if not hit and any(private(v) for v in decode.views(shown)):
+            shown = _hide_encoded(shown, private, vault, kinds)
+            hit = any(private(v) for v in decode.views(shown))
+        if not hit and reverse:
+            hit = any(private(v) for v in decode.views(shown, reverse=True))
         if hit:
             hits.append(1)
             return msg
@@ -1480,20 +1530,110 @@ def _restore_fields(data: dict, tool: str, args: dict, cwd: str, session: str, v
     return _with_notes(out, context, notice)
 
 
+def _as_sent(value) -> str:
+    """A call's fields as one text for the detectors, its letters and signs as they are. Escaped, a tick or a dash became
+    a code like u25cb, which the model took for a key or an address."""
+    return json.dumps(value, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8")
+
+
+_MAIL_SEARCH = re.compile(r"(?i)(?=.*search)(?=.*(?:mail|thread|message|inbox))")
+_MAIL_PERSON = re.compile(r"(?i)(?<![\w.-])((?:from|to|cc|bcc|deliveredto):[\"(]?)([a-z][a-z._+-]{0,38}\d{0,4}@(?:[a-z0-9-]+\.)+[a-z]{2,24})"
+                          r"(?![\w@/:-]|\.\w)")
+
+
+def _sent_texts(tool: str, args: dict) -> list[str]:
+    """What the outgoing check reads (egress.check_parts), as texts. A search in your mail by sender or receiver goes to the
+    service that holds that mail, so the plain address after from: or to: there is left out of the check."""
+    if tool.startswith("mcp__") and _MAIL_SEARCH.match(tool.split("__")[-1]) and isinstance(args, dict):
+        args = {k: _MAIL_PERSON.sub(r"\1", v) if k in ("query", "q") and isinstance(v, str) else v for k, v in args.items()}
+    return [_as_sent(part) for part in egress.check_parts(tool, args)]
+
+
 def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None:
-    """Everything else may leave the machine (web, MCP, subagent prompts): never restore; deny real values."""
-    masked = {m[0]: m for part in egress.check_parts(tool, args)  # one entry per value, however many parts hold it
-              for m in client.mask(json.dumps(part), session, roots=[cwd])["masked"]}.values()
+    """Everything else may leave the machine (web, MCP, subagent prompts, messages): never restore. Real values are held
+    for your yes. A key, a password, a card or a bank number that the rules recognise in the call is refused, and so are
+    a private link and anything beside or inside a web address that is opened. What only the local model takes for
+    private goes through, except in a web address that is opened: a guess is no reason to stop."""
+    first: dict = {}  # one entry per value, however many parts hold it, as it was found first: in the next it is known
+    for text in _sent_texts(tool, args):
+        commits = commit_hashes(text, "git log", cwd)  # asks git only when something looks like one
+        for m in client.mask(text, session, roots=[cwd], **({"commits": commits} if commits else {}))["masked"]:
+            first.setdefault(m[0], m)
+    masked = first.values()
     if masked:
         _FOUND.extend((p, k) for p, k, _ in masked)
+        key, sure = f"{tool}\0{json.dumps(args, sort_keys=True)}\0out", _sure_secret(tool, args)
         sites, inside = _page_sites(tool, args, masked, session)
+        if not sure and _only_a_guess(tool, args, masked) and not _in_an_address(tool, args, masked, session):
+            _NOTE[0] = f"outgoing, only a guess of the local model: {_summary([k for _, k, _ in masked] + inside)}"
+            return None
         if sites:
             return _page_hold(tool, args, sites)
         kinds, names = _summary([k for _, k, _ in masked] + inside), ", ".join(dict.fromkeys(p for p, _, _ in masked))
-        return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
-            f"Cloakroom: {tool} would send {kinds} off this machine{names and f' ({names})'}. Use the placeholders instead "
-            "of real values.")
+        what = (f"{tool} would send {kinds} off this machine{names and f' ({names})'}"
+                f"{_places(args, [m[0] for m in masked], session)}")
+        if sure or (tool in NEVER_ASKED or _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked)):
+            return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
+                f"Cloakroom: {what}. Use the placeholders instead of real values, or leave them out. This is a refusal, not "
+                "a hold: if it has to go out as it is, the user can send it themselves.")
+        _NOTE[0], _EXTRA["hold"] = f"outgoing: {kinds}", "outgoing"
+        return _hold(key,
+                     f"Cloakroom held this call: {what}. If that is a false alarm, or meant to go out, "
+                     f"{ALLOW_HOW.format(agent='Claude', what='call')} Claude: use the placeholders instead of real values; "
+                     "if none belongs there, ask the user, and don't change the call to get past this.",
+                     f"{tool}: would hold ({kinds})")
     return None
+
+
+# Claude Code shows no question for this one and runs it when a hook asks (hooks reference, PreToolUse "ask" in auto mode)
+NEVER_ASKED = {"SubagentHandback"}
+
+
+def _places(args: dict, placeholders: list[str], session: str) -> str:
+    """Where in the call the values stand: the field's name and, in a longer text, the line. Never the value."""
+    vault, spots = handoff.vault_for(session), []
+    values = [v for v in (vault.by_placeholder.get(p) for p in placeholders) if v]
+    for field, value in args.items():
+        text = _as_sent(value)
+        name = f'"{field}"' if re.fullmatch(r"[A-Za-z_]{1,30}", field) and not any(v in field for v in values) else "a field"
+        for v in values:
+            at = text.find(v)
+            if at >= 0:
+                spots.append(name + (f" line {text.count(chr(92) + 'n', 0, at) + 1}" if chr(92) + "n" in text else ""))
+    spots = list(dict.fromkeys(spots))
+    return f", in {', '.join(spots[:4])}{' and more' if len(spots) > 4 else ''}" if spots else ""
+
+
+_REFUSED_KINDS = {"SECRET", "PASSWORD", "CARD", "SSN", "IBAN", "BANK"}
+
+
+def _sure_secret(tool: str, args: dict) -> bool:
+    """The rules alone recognise a key, a password, a card or a bank number in the call: no guess of the model."""
+    cfg = config.load()
+    return any(kind in _REFUSED_KINDS for text in _sent_texts(tool, args)
+               for _, _, kind, _ in engine.fresh(text, "rules", cfg["allow"], cfg["always"]))
+
+
+def _in_an_address(tool: str, args: dict, masked, session: str) -> bool:
+    """Something found stands in a web address this call opens: an address is how a page could make Claude carry data out."""
+    pages, vault = [_as_sent(p) for p in _opened_pages(tool, args)[0]], handoff.vault_for(session)
+    values = [vault.by_placeholder.get(ph) for ph, _, _ in masked] if pages else []
+    return any(v is None or v in p for v in values for p in pages)
+
+
+def _only_a_guess(tool: str, args: dict, masked) -> bool:
+    """Only the local model found something: no fixed rule does, in the call or in a web address it opens (decoded), nothing is
+    on your always-mask list, and nothing was found only because it was seen earlier."""
+    if any(not (s.startswith("model:") or s == "repeat") for _, _, s in masked):
+        return False
+    texts = _sent_texts(tool, args)
+    for page in _opened_pages(tool, args)[0]:
+        site, whole, _ = _address_parts(page)
+        if not site:
+            return False
+        texts.append(whole)
+    cfg = config.load()
+    return not any(engine.fresh(t, "rules", cfg["allow"], cfg["always"]) for t in texts)
 
 
 OPENS_PAGE = {"navigate", "browser_navigate", "preview_start"}  # browser tools that open the address in "url"
@@ -1517,7 +1657,7 @@ def _opened_pages(tool: str, args: dict) -> tuple[list[str], str]:
     rest += [{k: v for k, v in c.items() if k != "url"} for c in calls]
     if tool == "WebFetch" and pages and isinstance(args.get("prompt"), str):  # it may name the page it is about
         rest = [{**rest[0], "prompt": args["prompt"].replace(pages[0], "")}]
-    return pages, json.dumps(rest)
+    return pages, _as_sent(rest)
 
 
 def _page_sites(tool: str, args: dict, masked, session: str) -> tuple[list[str], list[str]]:
@@ -1531,7 +1671,7 @@ def _page_sites(tool: str, args: dict, masked, session: str) -> tuple[list[str],
     sites, inside = [], set()
     for ph, _, _ in masked:
         value = vault.by_placeholder.get(ph)
-        found_in = [p for p in pages if value and value in json.dumps(p)]
+        found_in = [p for p in pages if value and value in _as_sent(p)]
         if not found_in or value in rest:
             return [], []
         for page in found_in:

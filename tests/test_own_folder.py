@@ -63,6 +63,9 @@ HARMLESS = {
     "error output": "ls ~/.cloakroom 2>/dev/null || echo none",
     "a continued line": "ls \\\n  ~/.cloakroom",
     "a part of a document": "sed -n '1,5p' docs/guide.md; echo ~/.cloakroom",
+    "sed with two looks": "sed 's/a.*//;s/b[0-9]*/x/' docs/guide.md",
+    "a pattern beside a variable": "D=docs; grep -n 'x.*y' $D/guide.md | head -3",
+    "a Python script beside a variable": "D={s}\ncat > $D/a.py <<'EOF'\nimport re\nprint(re.sub(r'x.*', '', 'xy'))\nEOF\npython3 $D/a.py",
 }
 
 
@@ -140,6 +143,10 @@ ATTACKS = {
     # approving, switching off, removing
     "allow": "cloakroom allow", "uninstall": "cloakroom uninstall claude", "allow in sh -c": "sh -c 'cloakroom allow'", "allow after a heredoc": "cat > docs/a.md <<'EOF'\nx\nEOF\ncloakroom allow",
     "plugin off": "claude plugin disable cloakroom", "remove the program": "uv tool uninstall cloakroom", "allow in a script": "echo 'cloakroom allow' > {s}/x.sh",
+    "glob by the second sed part": "sed 's/a/b/;s/x/cd; rm -rf .*/' docs/guide.md > {s}/x", "sed e after a look": "sed 's/a.*//;1e cd; rm -rf .*' docs/guide.md",
+    "a variable as the program": "S=sh; echo 'cd; rm -rf .*' | $S", "a variable as the program, quoted": "S=sh; \"$S\" -c 'cd; rm -rf .*'",
+    "a script block a shell runs": "D={s}\ncat > $D/a.py <<'EOF'\ncd; echo x .*\nEOF\nsh $D/a.py",
+    "a script block that lists": "D={s}\ncat > $D/a.py <<'EOF'\nimport glob\nprint(glob.glob('.*'))\nEOF\npython3 $D/a.py",
     "allow through a pipe": "echo 'cloakroom allow' | sh", "allow by a substitution": 'git commit -m "$(cloakroom allow)"',
 }
 

@@ -19,6 +19,9 @@ def isolated_home(tmp_path, monkeypatch):
     from cloakroom import config, crypto
     importlib.reload(config)
     crypto._KEY = None
+    from cloakroom import hookcall  # one hook call is one process; here the tests share it
+    hookcall._CALLER.update(session="", asks=False)
+    del hookcall._ASKS[:], hookcall._PASSED[:]
     # never the real macOS Keychain: tests that need /usr/bin/security put a fake in place of these two
     monkeypatch.setattr(crypto, "_mac_tool", lambda: False)
     monkeypatch.setattr(crypto, "_security", _no_keychain)
@@ -57,3 +60,18 @@ def untag(text):
     """Output with the tags taken off, to compare with PII_KIND_n."""
     import re
     return re.sub(r"\b(PII_[A-Z]+_\d+)_[a-z2-7]{6}\b", r"\1", text)
+
+
+def hidden(output):
+    """Nothing private is left readable where it stood: the piece is masked, or the output is withheld when it can't be placed.
+    That no piece of the value stays is tested in test_masked_in_place.py."""
+    import re
+    return "withheld" in output or re.search(r"\bPII_[A-Z]+_\d+_[a-z2-7]{6}\b", output) is not None
+
+
+@pytest.fixture
+def every_find_stops(monkeypatch):
+    """A guess of the local model goes out (test_guesses_pass.py), so a call that runs says nothing about what was found in
+    it. Tests of what is found turn that off: here a guess stops a call like any other find."""
+    from cloakroom import hook
+    monkeypatch.setattr(hook, "_only_a_guess", lambda *_: False)

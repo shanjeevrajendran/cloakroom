@@ -365,7 +365,24 @@ _RUN = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "eval", "exec
 _PY_RISK = re.compile(r"(?i)\b(?:sh|bash|zsh|dash|ksh|fish|rm|rmdir|mv|cp|ln|chmod|chflags|chown|touch|truncate|tee|xargs|find|cd|dd)\b"
                       r"|glob|listdir|scandir|walk|iterdir|readdir|fnmatch|system|popen|spawn|subprocess|\bpty\b|ctypes|exec|eval|__"
                       r"|importlib|getattr|shutil|rmtree|unlink|remove|base64|decode|fromhex|chr\(|codecs|\\x|\\u|\\N|\\[0-7]{2}")
-_SED = re.compile(r"(?:\d+(?:,\d+)?|/[^/\n]*/)?s([/|,#])(?:\\.|(?!\1)[^\\\n])*\1((?:\\.|(?!\1)[^\\\n])*)\1[gpI0-9]*")
+_SED = re.compile(r"((?:\d+(?:,\d+)?|/[^/\n]*/)?)s([/|,#])((?:\\.|(?!\2)[^\\\n])*)\2((?:\\.|(?!\2)[^\\\n])*)\2[gpI0-9]*")
+
+
+def _sed_only_looks(script: str) -> bool:
+    """A sed script of substitutions, one or several with a ; between them, none of which writes a pattern out."""
+    at = 0
+    while at < len(script):
+        m = _SED.match(script, at)
+        if not m or re.search(r"[*?\[]", m[4]):
+            return False
+        for looked_for in (m[1], m[3]):  # a [ left open: the separator stood inside it, so sed reads the rest otherwise
+            if "[" in re.sub(r"\[\^?\]?[^\]]*\]", "", re.sub(r"\\.", "", looked_for)):
+                return False
+        gap = re.compile(r"[ \t]*(?:;[ \t]*|\Z)").match(script, m.end())
+        if not gap:
+            return False
+        at = gap.end()
+    return True
 
 
 def _keeps_literal(cmds: list[Command], i: int) -> bool:
@@ -385,8 +402,7 @@ def _keeps_literal(cmds: list[Command], i: int) -> bool:
     if any(c.program in ("python", "python3") for c in line[1:]):
         return False
     if cmd.program == "sed":  # in what it looks for, not in what it writes
-        scripts = [a for a in cmd.args if re.search(r"[*?\[]", a)]
-        return all((m := _SED.fullmatch(a)) and not re.search(r"[*?\[]", m[2]) for a in scripts)
+        return all(_sed_only_looks(a) for a in cmd.args if re.search(r"[*?\[]", a))
     if cmd.program in _SEARCH:
         return not any(a.startswith(("--pre", "--hostname-bin")) for a in cmd.args)
     if cmd.program == "git":
@@ -396,9 +412,37 @@ def _keeps_literal(cmds: list[Command], i: int) -> bool:
     return all(_document(p, "") for p in kept if not p.startswith("-")) and (not kept or all(c.program in _KNOWN for c in cmds))
 
 
+_VARIABLE = "\ue000"
+# a Python script in a here-document the shell leaves as it is (its closing word is quoted), fed to Python or written to a
+# .py file, on a line of its own
+_BLOCK = re.compile(r"^(?:cat[ \t]+>[ \t]*[\w$/.{}~+-]+\.py[ \t]*<<[ \t]*(['\"])(\w+)\1|cat[ \t]+<<[ \t]*(['\"])(\w+)\3[ \t]*>[ \t]*[\w$/.{}~+-]+\.py|"
+                    r"python3?[ \t]+(?:-[ \t]*)?<<[ \t]*(['\"])(\w+)\5)[ \t]*\n", re.M)
+
+
+def _python_blocks(command: str) -> list[tuple[int, int]]:
+    """Such scripts in a command that is otherwise not understood (a variable in a path): a pattern in one is only text when
+    the script holds nothing that could use it and no other program here runs a text. Nothing in front of a block may
+    hold a quote, a comment or another redirect from a document, so the block is surely one."""
+    spans, rest, at = [], "", 0
+    while m := _BLOCK.search(command, at):
+        before = command[at:m.start()]
+        end = re.compile(rf"^{m[2] or m[4] or m[6]}$", re.M).search(command, m.end())
+        if not end or re.search(r"['\"`\\#<]|\$\(|\(\(", before) or _PY_RISK.search(command[m.end():end.start()]):
+            return []
+        spans.append((m.end(), end.start()))
+        rest += before
+        at = end.end()
+    words = {os.path.basename(w) for w in re.split(r"[\s;|&<>(){}'\"`=$]+", rest + command[at:])}
+    return [] if words & (_RUN | {"chmod", "mv", "cp", "ln", "awk"}) else spans
+
+
 def literal_spans(command: str) -> list[tuple[int, int]]:
     """The parts of a POSIX command that no shell or program expands: a pattern in one is only text there."""
-    cmds = parse(command) or []
+    cmds = parse(command)
+    if cmds is None:  # a variable's name read as a word of the same length: what it holds is unknown, so it may be no program
+        cmds = parse(re.sub(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}|[?$])", lambda m: _VARIABLE * len(m[0]), command))
+        if cmds is None or any(c.program.startswith(_VARIABLE) or c.program == "printf" and "-v" in "".join(c.args) for c in cmds):
+            return _python_blocks(command)
     return [span for i, cmd in enumerate(cmds) if cmd.literals and _keeps_literal(cmds, i) for span in cmd.literals]
 
 
