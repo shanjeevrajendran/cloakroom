@@ -65,6 +65,17 @@
 
 <section class="sec container" aria-label="Changelog">
   <div class="rel-list">
+  <article class="release" id="v1-7-2" aria-labelledby="v1-7-2-t">
+    <div><h2 id="v1-7-2-t">1.7.2</h2></div>
+    <div class="release-body">
+    <ul>
+      <li>One word misread as a password, an account or an address is now masked only where it was found. Before, every copy of it in the same output went too: "secret: Manage app secrets" in a help text hid every "Manage" below it. This covers common small words and paths to files and folders; any other value is still masked everywhere it repeats.</li>
+      <li><code>PWD=</code> and <code>OLDPWD=</code> with a path to a folder are no longer read as a password. The folder's path then followed you through the whole session.</li>
+      <li>"Claude Code", "VS Code", "Mac Studio" and a few more product names are no longer masked as a person.</li>
+      <li>The catch: a password that is one of these small words, or a plain path, stays readable where it stands again without its label.</li>
+    </ul>
+    </div>
+  </article>
   <article class="release" id="v1-7-1" aria-labelledby="v1-7-1-t">
     <div><h2 id="v1-7-1-t">1.7.1</h2></div>
     <div class="release-body">

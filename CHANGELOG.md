@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.7.2 (2027-01-01)
 
 - One word misread as a password, an account or an address is now masked only where it was found. Before, every copy of it in the same output went too: "secret: Manage app secrets" in a help text hid every "Manage" below it. This covers common small words and paths to files and folders; any other value is still masked everywhere it repeats.
 - `PWD=` and `OLDPWD=` with a path to a folder are no longer read as a password. The folder's path then followed you through the whole session.
