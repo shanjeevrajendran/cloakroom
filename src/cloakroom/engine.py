@@ -897,6 +897,17 @@ def _git_time(f: rules.Finding, w: _Where):
         return "a time in git's own form"
 
 
+_MARKER = re.compile(r"(?<![\w:.@+-])[a-z][a-z_]{2,30}:(1\d{9})_\d{1,6}(?=_?\.[0-9a-f]{8}-)")
+
+
+def _page_marker(f: rules.Finding, w: _Where):
+    """The clock time inside a page marker an app hands out, "notes:1712345678_104233_.<id>": seconds since 1970, of about now."""
+    if f.kind in ("ACCOUNT", "DATE", "PHONE") and f.source.startswith("model:") \
+            and any(m.start() <= f.start and f.end <= m.end() and abs(int(m[1]) - time.time()) < 2 * 365 * 86400
+                    for m in _MARKER.finditer(w.text, max(0, f.start - 40), f.end + 48)):
+        return "the time in a page marker"
+
+
 _CLICK_AT = re.compile(r'"(?:start_)?coordinate"\s*:\s*\[\s*\d{1,5}\s*,\s*\d{1,5}\s*\]')
 
 
@@ -1028,7 +1039,7 @@ def _code_call(f: rules.Finding, w: _Where):
 _CONTEXT_CHECKS = (_plain_date, _own_name, _cut_short, _spec_number, _xaml_name, _ui_text, _constant_number, _gpg_id,
                    _test_card, _part_of_a_word, _browser_tool, _common_noun, _tab_number, _commit_hash, _public_repo,
                    _git_time, _click_place, _browser_numbers, _no_at, _search_site, _own_repo,
-                   _code_call, _app_id, _app_handle, _bare_site, _time_stamp, _account_words)
+                   _code_call, _app_id, _app_handle, _bare_site, _time_stamp, _page_marker, _account_words)
 
 
 _NUMBER_PLACES = (_tab_number, _git_time, _own_repo)

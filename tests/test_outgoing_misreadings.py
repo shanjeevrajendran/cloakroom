@@ -4,6 +4,7 @@ import datetime
 import json
 import random
 import string
+import time
 
 import pytest
 from test_outgoing_retry import model, pre  # noqa: F401
@@ -87,6 +88,14 @@ def test_a_recent_time_stamp_and_a_birth_date(model):  # noqa: F811
         return {f.kind for f in engine.detect(text)[0]}
     assert "DATE" not in found(f"Mira Holt, {now}") and "DATE" in found(f"Mira Holt, born {now}")
     assert "DATE" in found("Mira Holt, 1994-03-04 09:15")
+
+
+def test_the_time_in_a_page_marker_and_a_phone_number(model):  # noqa: F811
+    now, phone, tail = str(int(time.time()) - 5000), "64752" + "38841", "_104233_.ffffffff-ffff-ffff-ffff-ffffffffffff"
+    model[now] = model[phone] = "PHONE"
+    assert goes("mcp__notes__read", {"cursor": f"notes:{now}{tail}"})
+    assert not goes("mcp__notes__read", {"cursor": f"notes:{phone}{tail}"})
+    assert not goes(NOTE, {"text": f"call {now}"})
 
 
 def test_a_line_break_in_json_is_no_letter():
