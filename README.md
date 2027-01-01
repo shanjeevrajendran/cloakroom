@@ -121,6 +121,10 @@ text than secret-only scanners. Method and raw numbers: [bench/RESULTS.md](bench
 
 ## Recent releases
 
+- **1.7.1**: far fewer false alarms in what the agent sends: messages to other sessions, searches, checklists and browser
+  clicks. What only the local model suspects stops a call once, and the same call sent again passes. The catch: a real
+  name or account number that no rule recognises can go out on that second try. Keys, passwords and card numbers the
+  rules recognise are still refused. An output is no longer withheld whole when one piece of it can be masked.
 - **1.7.0**: far fewer stops while you type. Typed messages pause once for recognised high-risk secrets, cards and social security numbers. Send the
   message again and it goes. The catch: passwords in ordinary words, emails and addresses you type now go through
   (a name alone always did). `"strict_prompts": true` brings the old stops back. Files attached with `@` in Claude Code

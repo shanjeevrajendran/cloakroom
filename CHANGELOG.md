@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.7.1 (not released)
+## 1.7.1 (2027-01-01)
 
 - A message to another Claude session was refused because the local model took the session's address for an account number. Addresses of that form are no longer checked as private data.
 - A message, a search, a subagent's task or a connector call that was refused for what may be private data had no way out: `cr: allow` had nothing to release. Claude Code now asks you, and where no question shows, `cr: allow` lets that one call through. Keys, passwords, card and bank numbers that the fixed rules recognise, and private links, are still refused, and the message says so.
@@ -8,7 +8,7 @@
 - Fewer false alarms in outgoing calls: a site in a mail search (`from:linkedin.com`), an email without an `@`, the place and the tab number of a click, the browser tool's own words ("type", "Return"), and your own repository's name on GitHub, GitLab or Bitbucket (`owner/repo@branch`, by the git remote of the folder you work in). A number the model once took for an account no longer counts where the text says it is a tab or a git time.
 - The same check read every sign outside plain English letters as a code: a tick or a dash became `u25cb`, which the model took for a key or an address, so a checklist or a message with a tick was refused. The text is now read as it is written.
 - An output is no longer withheld whole because something seen earlier stands in it in another form. Only that piece is masked, and the rest comes through. What can't be placed is still withheld.
-- Fewer false alarms in outgoing calls, each at its rule: the ids of a project's messages and the app's own handles (`@parent`, a task's id), a tab's number with the place of a click, short commit hashes your repository knows, a recent time stamp beside a name, a well-known site's front page, the words "Cloakroom" and "SECRET", your own name with an 's, and the first word after a line break.
+- Fewer false alarms in outgoing calls, each at its rule: the ids of a project's messages and the app's own handles (`@parent`, a task's id), a tab's number with the place of a click, short commit hashes your repository knows, a recent time stamp beside a name, a well-known site's front page, the words "Cloakroom" and "SECRET", your own name with an 's, the time inside a page marker an app hands out, and the first word after a line break.
 - Searching your own mail by sender or receiver (`from:`, `to:` and an address) no longer stops. The address goes to the service that holds that mail. Anywhere else an address still asks.
 - The rights `ls -l` prints (`-rw-r--r--`) and numbers of one or two digits are no longer masked as names, keys or account numbers.
 - A command with several `sed` replacements, a path in a variable, or a Python script in a here-document is no longer refused as a change to Cloakroom's settings because a pattern in quotes could match its folder. A pattern that something could expand still is.
