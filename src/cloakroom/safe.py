@@ -158,6 +158,32 @@ executor executors
 """.split())
 
 
+_FOLDER = (r"(?:~|/(?:Users|home|private|tmp|var|opt|usr|etc|mnt|srv|root|run|Volumes|workspaces?|Applications|Library|System)(?![\w.-])|"
+           r"[A-Za-z]:(?=[\\/]))")
+_FULL_PATH = re.compile(_FOLDER + r"(?:[\\/]+[\w.@+-]+)*[\\/]*")
+_SHORT_PATH = re.compile(r"(?:\.{0,2}/)?(?:[a-z]+(?:[_.-][a-z]+)*/)+(?:[a-z]+(?:[_.-][a-z]+)*)?")
+
+
+def file_path(value: str) -> bool:
+    """A path to a file or folder: it starts at a folder every system has, or is made of lowercase words. None with a
+    part that looks random (both cases and a digit in it, or a long one with digits): that may be a key."""
+    v = value.strip(" \t\r\n,;'\"`")
+    if not (_FULL_PATH.fullmatch(v) or _SHORT_PATH.fullmatch(v)):
+        return False
+    return not any(re.search(r"\d", p) and (len(p) >= 24 or re.search("[a-z]", p) and re.search("[A-Z]", p))
+                   for p in re.split(r"[\\/]+", v))
+
+
+# Names of tools and machines that the model now and then reads as a person's ("Claude" alone can be one)
+PRODUCTS = {"claude code", "claude desktop", "claude opus", "claude sonnet", "claude haiku", "codex cli", "gemini cli", "gemini code assist",
+            "github actions", "github copilot", "vs code", "visual studio code", "cursor agent", "mac studio", "mac mini", "macbook air",
+            "macbook pro"}
+
+
+def product(value: str) -> bool:
+    return re.sub(r"['\u2019]s$", "", " ".join(value.split()).strip(" .,;:'\"`*()[]")).lower() in PRODUCTS
+
+
 def reason(value: str, kind: str, keyed: bool) -> str | None:
     """Why this finding is safe to leave as is, or None if it must be masked."""
     v = value.strip().strip("\"'.,;()[]")
@@ -203,6 +229,8 @@ def reason(value: str, kind: str, keyed: bool) -> str | None:
         return "no letters, not a name"
     if kind == "PERSON" and v == "claude":  # lower case: the CLI, the .claude folder; a person is "Claude"
         return "the claude command or folder"
+    if kind == "PERSON" and product(v):
+        return "a product's name, not a person"
     if kind == "PERSON" and v.lower() in FAMOUS_PEOPLE:
         return "historical or public figure"
     if kind == "PERSON" and all(w in ROLE_WORDS for w in re.findall(r"[a-z]+", v.lower())) and re.search(r"[a-z]", v.lower()):

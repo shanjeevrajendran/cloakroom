@@ -90,6 +90,10 @@ Cloakroom can't check, the action is blocked rather than let through.
   looked for in later text, unless a digit, a capital or a symbol is attached to it. So **a real password that is one
   ordinary word can be readable later in the session.** Put it on your always-mask list, or hand it over with
   `cloakroom give`, and it is masked everywhere.
+- A value found after a label is masked where it was found. If it is a common small word or a path to a file or folder
+  (from 1.7.2), copies of it in the same output are not masked. So **a real password that is such a word, or a plain path,
+  stays readable where it stands again without its label.** On your always-mask list, or handed over with
+  `cloakroom give`, it is masked everywhere.
 - Short commit hashes stay readable only in the output of a command that runs git, and only when git finds that commit
   in the folder the command names (`cd`, `git -C`). With the folder in a variable, or over SSH, some are still masked.
 - A browser tool may open a plain page (`https://claude.ai/settings`) on a short list of sites. The model still stops

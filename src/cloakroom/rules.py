@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from . import keypieces
+from . import keypieces, safe
 
 
 @dataclass(frozen=True)
@@ -214,6 +214,16 @@ def _changelog_line(text: str, start: int) -> bool:
     return m is not None and m.end() >= start
 
 
+# PWD and OLDPWD are the shell's working folder, not a password, when a path to a folder stands there
+_WORK_FOLDER = re.compile(r"(?<![A-Za-z])(?:(?:OLD)?PWD|pwd)[\"']?[ \t]*[:=][ \t]*[\"']?\Z")
+
+
+def _work_folder(text: str, start: int, end: int) -> bool:
+    """The value after PWD= is a folder: a path, not a word such as PWD=summer."""
+    return bool(_WORK_FOLDER.search(text[max(0, start - 16):start])) and re.search(r"[\\/]", text[start:end]) is not None \
+        and safe.file_path(text[start:end])
+
+
 def scan(text: str) -> list[Finding]:
     out = []
     for rule_id, kind, rx, group, validate in _COMPILED:
@@ -230,6 +240,8 @@ def scan(text: str) -> list[Finding]:
                 start, end = m.span(g)
                 if g == 3 and _names_a_variable(text, start, end):  # unquoted only: password: req.body.password
                     continue
+            if kind == "SECRET" and _work_folder(text, start, end):
+                continue
             out.append(Finding(start, end, kind, rule_id,
                                keyed=rule_id in _KEYED))
     whole = [(f.start, f.end) for f in out if f.source == "private-key"]

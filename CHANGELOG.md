@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.2 (2027-01-01)
+
+- One word misread as a password, an account or an address is now masked only where it was found. Before, every copy of it in the same output went too: "secret: Manage app secrets" in a help text hid every "Manage" below it. This covers common small words and paths to files and folders; any other value is still masked everywhere it repeats.
+- `PWD=` and `OLDPWD=` with a path to a folder are no longer read as a password. The folder's path then followed you through the whole session.
+- "Claude Code", "VS Code", "Mac Studio" and a few more product names are no longer masked as a person.
+- The catch: a password that is one of these small words, or a plain path, stays readable where it stands again without its label.
+
 ## 1.7.1 (2027-01-01)
 
 - A message to another Claude session was refused because the local model took the session's address for an account number. Addresses of that form are no longer checked as private data.

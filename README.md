@@ -121,6 +121,10 @@ text than secret-only scanners. Method and raw numbers: [bench/RESULTS.md](bench
 
 ## Recent releases
 
+- **1.7.2**: less harmless text is masked in what the agent reads. One word or file path misread as private is masked only
+  where it was found, no longer everywhere it repeats. A folder after `PWD=` is not read as a password, and product names
+  such as "VS Code" are not read as a person. The catch: a real password that is a common small word, or a plain path,
+  stays readable where it stands again without its label.
 - **1.7.1**: far fewer false alarms in what the agent sends: messages to other sessions, searches, checklists and browser
   clicks. What only the local model suspects no longer stops a call, except in a web address that is opened. The catch:
   a real name, address or unusual password that no rule recognises can go out. Keys, card numbers, passwords in a known
@@ -137,9 +141,6 @@ text than secret-only scanners. Method and raw numbers: [bench/RESULTS.md](bench
 - **1.6.1**: fewer false alarms in everyday Claude Code work: a browser tab's number stays a number, short commit
   hashes and public git remote addresses stay readable, plain pages on a few well-known sites open, and an ordinary
   word the model once mistook for a name no longer gets later output withheld. What was caught before is still caught.
-- **1.6.0**: Claude Code with the plugin shows a small panel beside the chat: whether Cloakroom is on, what it masked or
-  stopped in this session, and a button to pause prompt checks. Without the plugin, `cloakroom install claude` adds the
-  checks to Claude Code's own settings (`cloakroom uninstall claude` takes them out; `cloakroom doctor` shows which).
 
 All releases: [cloakroom.sh/releases](https://cloakroom.sh/releases) · [CHANGELOG.md](CHANGELOG.md).
 
