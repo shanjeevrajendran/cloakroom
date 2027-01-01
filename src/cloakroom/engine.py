@@ -601,6 +601,38 @@ def dictionary_word(value: str) -> bool:
 
 
 _WORD_KINDS = {"SECRET", "PASSWORD", "EMAIL", "ADDRESS", "ACCOUNT", "USERNAME", "URL"}
+# Words of sentences, commands and code, too short for words.txt. Chosen by hand: no names, and none of the words people
+# take as a password (dragon, summer, admin).
+_SMALL_WORDS = set("""
+a an and any are as at be been but by can did do does each for from had has have he her his how i if in into is it its
+just like may more most must no nor not of off on once one only or other our out over own same she so some such than that
+the their them then there these they this those to too under until up use used uses very was we were what when where
+which while who why will with would you your
+add added build change changes check clone close copy create delete edit fetch find get help install list make manage
+merge move open print pull push read reads remove rename reset restore run runs save send set show start status stop
+stops switch sync update view watch work write writes
+branch class command commit const def default dict else enum error false file files final float folder group import int
+issue issues key keys kind label line lines local main name names none null number object option options org origin
+output page path paths pr pull remote repo return script secret secrets self session state str string table tag text
+title token tokens true try except raise elif lambda yield async await assert break continue finally tuple type types undefined upstream user users value values var void
+""".split())
+
+
+def small_word(value: str) -> bool:
+    """One word of _SMALL_WORDS, or two or three of them ("a password"), with the punctuation and line breaks a detector
+    took along."""
+    words = value.lower().split()
+    return 0 < len(words) <= 3 and all(w.strip(".,:;'\"`*()[]{}<>") in _SMALL_WORDS or len(words) > 1 and w == "password"
+                                       or not re.search(r"\w", w) for w in words) and re.search(r"[a-z]", value.lower()) is not None
+
+
+def copied(f: rules.Finding, text: str) -> bool:
+    """The other copies of this value in the text are masked too. One misread must not spread: a small word or a path
+    taken for a key, an account or an address is masked where it was found, and only there."""
+    value = f.value(text)
+    if f.source == "your-rule" or f.source.startswith("known") or f.kind not in _WORD_KINDS:
+        return True
+    return not small_word(value) and (f.kind == "URL" or not safe.file_path(value))
 _HOST = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/]|(?<![\w.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?=[/?#:])|"
                    r"(?<![\w.-])(?:[a-z0-9-]+\.)+(?!(?:html?|md|txt|py|js|ts|tsx|jsx|json|ya?ml|toml|css|sh|csv|xml|pdf|png|jpe?g|svg|"
                    r"log|lock|ini|cfg|go|rs|java|rb|php|sql|ipynb)(?!\w))[a-z]{2,24}(?![\w.-])|(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
@@ -610,7 +642,9 @@ def fits(kind: str, value: str) -> bool:
     """The value has the shape of its kind, so it is worth remembering: an email has an @ and a dotted domain, a web
     address has a host, and no ordinary word is a key, a password, an email, an address, an account or a link. A
     detector can misread one word once; it must not follow you through every later text."""
-    if kind in _WORD_KINDS and dictionary_word(value):
+    if kind in _WORD_KINDS and (dictionary_word(value) or small_word(value)):
+        return False
+    if kind in _WORD_KINDS and kind != "URL" and safe.file_path(value) or kind == "PERSON" and safe.product(value):
         return False
     if kind == "EMAIL":
         return re.search(r"[^\s@]@[^\s@]+\.[^\s@.]", value) is not None
@@ -1117,7 +1151,8 @@ def detect(text: str, mode: str = "full", allow=(), always=(), ocr: bool = False
         keep += [rules.Finding(m.start(), m.end(), "ACCOUNT", "ocr-digits") for m in OCR_DIGITS.finditer(text)
                  if not _covered(own, own_starts, m.start(), m.end())]
     keep = _whole(_unmerge_runs(text, _drop_inner_words(text, keep)))  # before _repeats: it looks for each piece again
-    spread = [f for f in keep if f.source == "your-rule" or f.kind not in ("SECRET", "PASSWORD") or not _ordinary(f.value(text))
+    spread = [f for f in keep if copied(f, text)]
+    spread = [f for f in spread if f.source == "your-rule" or f.kind not in ("SECRET", "PASSWORD") or not _ordinary(f.value(text))
               or f.source != "known" and not in_sentence(text, f.start, f.end)]
     return _merge(_whole(keep + _repeats(text, spread))), skipped
 
