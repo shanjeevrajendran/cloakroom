@@ -1,6 +1,5 @@
 """1.7.1: harmless calls and git output that were stopped on 2026-12-23 to 29, and what happens to a call that only the local
-model objects to: it is stopped once, and the same call sent again passes. The model is a stand-in that makes the same
-mistakes; every value is made up."""
+model objects to (that it goes out: test_guesses_pass.py). The model is a stand-in that makes the same mistakes; every value is made up."""
 import json
 import random
 import string
@@ -11,6 +10,8 @@ import pytest
 
 from cloakroom import client, config, decode, engine, handoff, hook, hookcall, rules
 from cloakroom.vault import Vault
+
+pytestmark = pytest.mark.usefixtures("every_find_stops")  # what is found, guess or not
 
 R = random.Random(1712)
 OWNER = "quillmere-dev"
@@ -140,7 +141,7 @@ def test_a_log_line_is_no_dump_and_a_dump_still_is():
     ("account 1766973556", "ACCOUNT"), ("other-dev/lantern", "PERSON"), (f"{OWNER}/x-518472913", "ACCOUNT"), ("type", "PERSON")])
 def test_the_same_words_elsewhere_still_count(text, kind, model, repo):
     model[text] = kind
-    assert pre("SendMessage", {"to": "worker", "message": text}, cwd=repo)[0] == "deny"
+    assert pre("SendMessage", {"to": "worker", "message": text}, cwd=repo)[0] != "runs"
     assert text not in post(f"so {text} it is", cwd=repo)
 
 
@@ -156,40 +157,6 @@ def test_a_remembered_account_number_is_still_found_beside_a_tab_number(model):
 # --- stopped once, then the same call passes ----------------------------------------------------------------------------
 
 MODES = ["auto", "default", "bypassPermissions", "dontAsk", None]
-
-
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("kind", ["PERSON", "DATE", "EMAIL", "URL", "ACCOUNT"])
-@pytest.mark.parametrize("tool", ["SendMessage", "mcp__crm__note", "SubagentHandback"])
-def test_a_guess_of_the_model_stops_the_call_once(tool, kind, mode, model, clock):
-    value = {"EMAIL": "o.vashti at quillmere", "DATE": "3 May 1961", "URL": "quilt-club.net/a/b", "ACCOUNT": "QX7731902"}.get(kind, "Ann Okafor")
-    model.update({value: kind, "Ann Okafor": "PERSON"})  # a date is private beside a name
-    args = {"to": "worker", "message": f"see Ann Okafor, {value}"}
-    decision, why = pre(tool, args, mode)
-    assert decision == "deny" and "the same call again" in why and "cr: allow" in why and value not in why
-    clock()
-    assert pre(tool, args, mode)[0] == "runs"
-
-
-def test_it_passes_one_time_and_only_unchanged_in_its_session_and_within_ten_minutes(model, clock):
-    model["Ann Okafor"] = "PERSON"
-    assert pre("SendMessage", SAY)[0] == "deny"
-    clock()
-    assert pre("SendMessage", {**SAY, "message": SAY["message"] + "!"})[0] == "deny"
-    assert pre("SendMessage", SAY, session="other")[0] == "deny"
-    assert pre("SendMessage", SAY)[0] == "runs"
-    clock()
-    assert pre("SendMessage", SAY)[0] == "deny"
-    clock(601)
-    assert pre("SendMessage", SAY)[0] == "deny"
-
-
-def test_two_calls_stopped_together_both_pass_next(model, clock):
-    model["Ann Okafor"] = "PERSON"
-    other = {"q": "Ann Okafor"}
-    assert pre("SendMessage", SAY)[0] == pre("SendMessage", SAY)[0] == pre("mcp__crm__lookup", other)[0] == "deny"
-    clock()
-    assert pre("SendMessage", SAY)[0] == pre("mcp__crm__lookup", other)[0] == "runs"
 
 
 @pytest.mark.parametrize("args", [SAY, {"to": "worker", "message": f"write to {EMAIL}"}], ids=["a guess", "a rule"])
@@ -227,7 +194,7 @@ def test_a_key_a_card_a_password_is_refused_every_time(secret, mode, model, cloc
     args = {"to": "worker", "message": f"Ann Okafor {secret}"}
     for _ in range(3):
         decision, why = pre("SendMessage", args, mode)
-        assert decision == "deny" and "the same call again" not in why and secret not in why
+        assert decision == "deny" and "cr: allow" not in why and secret not in why
         clock()
     allow()
     assert pre("SendMessage", args, mode)[0] == "deny"
@@ -243,5 +210,5 @@ def test_what_a_rule_finds_inside_an_address_is_refused_every_time(inside, model
 
 def test_the_file_of_held_calls_has_no_value(model):
     model["Ann Okafor"] = "PERSON"
-    pre("SendMessage", SAY)
+    pre("SendMessage", SAY, None)
     assert "Okafor" not in hookcall._held_file().read_text() and Vault(config.vault_path("t")).by_value

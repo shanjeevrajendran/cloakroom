@@ -11,6 +11,8 @@ from test_outgoing_retry import model, pre  # noqa: F401
 
 from cloakroom import engine, hook, safe
 
+pytestmark = pytest.mark.usefixtures("every_find_stops")  # what is found, guess or not
+
 R = random.Random(1713)
 TAIL = "".join(R.choices(string.ascii_letters + string.digits, k=44))
 KEY = "sk_" + "live_" + "".join(R.choices(string.ascii_letters + string.digits, k=28))

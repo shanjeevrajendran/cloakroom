@@ -67,3 +67,11 @@ def hidden(output):
     That no piece of the value stays is tested in test_masked_in_place.py."""
     import re
     return "withheld" in output or re.search(r"\bPII_[A-Z]+_\d+_[a-z2-7]{6}\b", output) is not None
+
+
+@pytest.fixture
+def every_find_stops(monkeypatch):
+    """A guess of the local model goes out (test_guesses_pass.py), so a call that runs says nothing about what was found in
+    it. Tests of what is found turn that off: here a guess stops a call like any other find."""
+    from cloakroom import hook
+    monkeypatch.setattr(hook, "_only_a_guess", lambda *_: False)

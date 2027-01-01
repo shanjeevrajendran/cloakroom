@@ -107,17 +107,6 @@ def _arm_held() -> str:
             "unchanged; a changed command is held again.")
 
 
-def _resent(command: str) -> bool:
-    """The same call again, after it was held for a guess of the local model alone (_hold, retry): it passes this one
-    time. Two calls within a second are one call checked twice, or two sent together, not a second try."""
-    state, mac = _read_held() or {}, _command_mac(command)
-    if not 1 <= time.time() - state.get("again", {}).get(mac, 0) <= 60 * HOLD_MINUTES:
-        return False
-    del state["again"][mac]
-    _write_held(state)
-    return True
-
-
 def _allowed_once(command: str) -> bool:
     """The command you allowed with cr: allow, run unchanged: it passes this one time."""
     state, mac = _read_held(), _command_mac(command)
@@ -131,25 +120,22 @@ def _allowed_once(command: str) -> bool:
     return True
 
 
-def _hold(key: str, reason: str, dry: str = "", retry: bool = False) -> dict | None:
+def _hold(key: str, reason: str, dry: str = "") -> dict | None:
     """Hold a call until you say yes. When Claude Code can ask you, what it is held for is noted and the checks go on
     (None): _ask() puts the question once none of them refused the call. Else the deny answer with reason, until you
     type cr: allow: the call is noted (as a keyed hash of key: the command, or the tool name and its input) so that
     only the same call passes, once, within HOLD_MINUTES. None when this is that call, or in a dry run (dry: its log
-    line; "" for a hold that a dry run keeps). retry: only the local model found something, so you aren't asked, and the
-    same call sent again passes once, without your yes."""
+    line; "" for a hold that a dry run keeps)."""
     if _allowed_once(key):
         _ACTION[0] = "allowed once"
         return None
     if dry and _dry("pre", dry):
         return None
-    if _CALLER["asks"] and not retry:  # up to the sentence about cr: allow (the last one: a held command can hold those words too)
+    if _CALLER["asks"]:  # up to the sentence about cr: allow (the last one: a held command can hold those words too)
         _ASKS.append(reason.rpartition("type cr: allow")[0].rpartition(". ")[0] + ".")
         return None
-    now, mac = time.time(), _command_mac(key)
-    again = {m: at for m, at in (_read_held() or {}).get("again", {}).items() if now - at <= 60 * HOLD_MINUTES}
-    _write_held({"session": _CALLER["session"], "mac": mac, "at": now, "armed": False, "passed": list(_PASSED),
-                 "again": {**again, mac: now} if retry else again})
+    _write_held({"session": _CALLER["session"], "mac": _command_mac(key), "at": time.time(), "armed": False,
+                 "passed": list(_PASSED)})
     _ACTION[0] = "held"
     return _deny(reason)
 

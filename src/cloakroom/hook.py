@@ -23,7 +23,7 @@ from .gitcheck import (COMMIT_KINDS, GIT_MAX_TEXT, GIT_SECONDS, _git_bash_path, 
                        _git_steps, _git_would_commit, commit_hashes, git_added)
 from .hookcall import (ALLOW_HOW, ASK_MODES, HOLD_MINUTES, _ACTION, _ASKS, _CALLER, _EXTRA, _FOUND, _NOTE, _PASSED,  # noqa: F401
                        _SKIPS, _allowed_once, _arm_held, _ask, _command_mac, _deny, _dry, _held_file,
-                       _hold, _read_held, _resent, _skip, _summary, _write_held)
+                       _hold, _read_held, _skip, _summary, _write_held)
 from .hookentry import STRUCTURAL, _withhold, closed
 from .vault import ANY_PLACEHOLDER, OLD_FORMAT, PLACEHOLDER, Vault
 
@@ -1553,7 +1553,7 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
     """Everything else may leave the machine (web, MCP, subagent prompts, messages): never restore. Real values are held
     for your yes. A key, a password, a card or a bank number that the rules recognise in the call is refused, and so are
     a private link and anything beside or inside a web address that is opened. What only the local model takes for
-    private stops the call once: the same call sent again goes through."""
+    private goes through, except in a web address that is opened: a guess is no reason to stop."""
     first: dict = {}  # one entry per value, however many parts hold it, as it was found first: in the next it is known
     for text in _sent_texts(tool, args):
         commits = commit_hashes(text, "git log", cwd)  # asks git only when something looks like one
@@ -1563,28 +1563,25 @@ def _outbound_deny(tool: str, args: dict, session: str, cwd: str) -> dict | None
     if masked:
         _FOUND.extend((p, k) for p, k, _ in masked)
         key, sure = f"{tool}\0{json.dumps(args, sort_keys=True)}\0out", _sure_secret(tool, args)
-        if not sure and _resent(key):
-            _ACTION[0] = "sent again"
-            return None
         sites, inside = _page_sites(tool, args, masked, session)
-        guess = _only_a_guess(tool, args, masked, inside)
+        if not sure and _only_a_guess(tool, args, masked) and not _in_an_address(tool, args, masked, session):
+            _NOTE[0] = f"outgoing, only a guess of the local model: {_summary([k for _, k, _ in masked] + inside)}"
+            return None
         if sites:
             return _page_hold(tool, args, sites)
         kinds, names = _summary([k for _, k, _ in masked] + inside), ", ".join(dict.fromkeys(p for p, _, _ in masked))
         what = (f"{tool} would send {kinds} off this machine{names and f' ({names})'}"
                 f"{_places(args, [m[0] for m in masked], session)}")
-        if sure or not guess and (tool in NEVER_ASKED or _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked)):
+        if sure or (tool in NEVER_ASKED or _opened_pages(tool, args)[0] or any(k == "URL" for _, k, _ in masked)):
             return None if _dry("pre", f"{tool}: would deny ({kinds})") else _deny(
                 f"Cloakroom: {what}. Use the placeholders instead of real values, or leave them out. This is a refusal, not "
                 "a hold: if it has to go out as it is, the user can send it themselves.")
         _NOTE[0], _EXTRA["hold"] = f"outgoing: {kinds}", "outgoing"
-        again = (f" Only the local model took this for private data, no fixed rule did. Claude: if it is a false alarm, send the same "
-                 f"call again, unchanged, within {HOLD_MINUTES} min: it passes once." if guess else "")
         return _hold(key,
                      f"Cloakroom held this call: {what}. If that is a false alarm, or meant to go out, "
                      f"{ALLOW_HOW.format(agent='Claude', what='call')} Claude: use the placeholders instead of real values; "
-                     f"if none belongs there, {'ask the user, and ' if not guess else ''}don't change the call to get past this.{again}",
-                     f"{tool}: would hold ({kinds})", retry=guess)
+                     "if none belongs there, ask the user, and don't change the call to get past this.",
+                     f"{tool}: would hold ({kinds})")
     return None
 
 
@@ -1617,14 +1614,17 @@ def _sure_secret(tool: str, args: dict) -> bool:
                for _, _, kind, _ in engine.fresh(text, "rules", cfg["allow"], cfg["always"]))
 
 
-_GUESSED_KINDS = {"PERSON", "DATE", "EMAIL", "URL", "ACCOUNT"}
+def _in_an_address(tool: str, args: dict, masked, session: str) -> bool:
+    """Something found stands in a web address this call opens: an address is how a page could make Claude carry data out."""
+    pages, vault = [_as_sent(p) for p in _opened_pages(tool, args)[0]], handoff.vault_for(session)
+    values = [vault.by_placeholder.get(ph) for ph, _, _ in masked] if pages else []
+    return any(v is None or v in p for v in values for p in pages)
 
 
-def _only_a_guess(tool: str, args: dict, masked, inside: list[str]) -> bool:
+def _only_a_guess(tool: str, args: dict, masked) -> bool:
     """Only the local model found something: no fixed rule does, in the call or in a web address it opens (decoded), nothing is
     on your always-mask list, and nothing was found only because it was seen earlier."""
-    if any(k not in _GUESSED_KINDS or not (s.startswith("model:") or s == "repeat") for _, k, s in masked) \
-            or set(inside) - _GUESSED_KINDS:
+    if any(not (s.startswith("model:") or s == "repeat") for _, _, s in masked):
         return False
     texts = _sent_texts(tool, args)
     for page in _opened_pages(tool, args)[0]:

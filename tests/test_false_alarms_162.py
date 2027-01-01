@@ -8,6 +8,8 @@ from test_commit_check import KEY  # a GitHub-token shape, not a real one
 
 from cloakroom import client, config, engine, filelog, handoff, hook, rules
 
+pytestmark = pytest.mark.usefixtures("every_find_stops")  # what is found, guess or not
+
 TAB = "1893274651"
 UUID = "3f9c1b7e-52d4-4a86-9e1f-7b60c2d8a415"
 PLUGIN_PAGE = f"https://claude.ai/directory/manage/plugins/{UUID}?tab=overview"
